@@ -7,6 +7,7 @@
 //!   - `opening`:  the factored table of Section 2.3: a QAP over pairs of points, two factors of width two, pairings
 //!   - `template`: the rank template of Section 2.2: one symmetric table, a test mask, a key in the corner, and the search
 pub mod ext;
+pub mod grid;
 pub mod group;
 pub mod opening;
 pub mod pairing;
