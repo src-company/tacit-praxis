@@ -1,0 +1,16 @@
+[package]
+name = "tacit-praxis"
+version = "0.1.0"
+edition = "2021"
+description = "Tacit's implementation of Praxis-style witness encryption (core)"
+publish = false
+
+[dependencies]
+ark-ff = "0.5"
+ark-std = "0.5"
+ark-bn254 = "0.5"
+rand = "0.8"
+sha2 = "0.10"
+
+[profile.test]
+opt-level = 2
