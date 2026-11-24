@@ -15,6 +15,8 @@ pub struct Constraint<F: PrimeField> {
 pub struct System<F: PrimeField> {
     pub n: usize,
     pub constraints: Vec<Constraint<F>>,
+    /// how many Booleanity constraints `with_booleanity` appended (the last ones)
+    pub n_bool: usize,
 }
 
 pub fn unit<F: PrimeField>(len: usize, i: usize) -> Vec<F> { let mut v = vec![F::zero(); len]; v[i] = F::one(); v }
@@ -26,13 +28,16 @@ impl<F: PrimeField> System<F> {
         for j in 1..=n {
             constraints.push(Constraint { products: vec![(unit(n + 1, j), unit(n + 1, j))], c: unit(n + 1, j) });
         }
-        System { n, constraints }
+        System { n, constraints, n_bool: n }
     }
     /// the residual of constraint t at an assignment (w_0 must be 1)
     pub fn residual(&self, t: usize, w: &[F]) -> F {
         let k = &self.constraints[t];
         k.products.iter().map(|(a, b)| dot(a, w) * dot(b, w)).sum::<F>() - w[0] * dot(&k.c, w)
     }
+    /// the constraints other than Booleanity
+    pub fn core(&self) -> &[Constraint<F>] { &self.constraints[..self.constraints.len() - self.n_bool] }
+    pub fn f_max(&self) -> usize { self.core().iter().map(|k| k.products.len()).max().unwrap_or(1) }
     pub fn is_witness(&self, w: &[F]) -> bool {
         w.len() == self.n + 1 && w[0] == F::one() && (0..self.constraints.len()).all(|t| self.residual(t, w).is_zero())
     }

@@ -20,11 +20,12 @@ use sha2::{Digest, Sha256};
 /// The public QAP: deterministic, no secret, from the system alone.
 pub struct Qap<F: PrimeField> {
     pub n: usize,
-    pub tests: usize,
-    pub pts: Vec<F>,          // +-delta_t for every test, then d0, then rho
+    pub pts: Vec<F>,          // every evaluation point; rho is the last
     pub a: Vec<Vec<F>>,       // the left vector at each point (already scaled by Z0 at the tests' points)
     pub b: Vec<Vec<F>>,
-    pub d0: F,
+    pub p0: Vec<F>,           // the roots of Z0: {d0, rho} (pairs of points) or {d0, ..., dN, rho} (cosets)
+    pub rem_pts: Vec<F>,      // where the remainder R is interpolated: the tests' points
+    pub nu: usize,            // an exponent k of R is allowed when k < rem_pts.len() and nu does not divide k
     pub rho: F,
 }
 
@@ -41,13 +42,54 @@ impl<F: PrimeField> Qap<F> {
             pts.push(delta); a.push(at.iter().map(|v| *v * z0(delta)).collect()); b.push(bt.clone());
             pts.push(-delta); a.push(unit::<F>(n1, 0).iter().map(|v| *v * z0(-delta)).collect()); b.push(k.c.iter().map(|v| -*v).collect());
         }
+        let rem_pts = pts.clone();
         pts.push(d0); a.push(vec![F::zero(); n1]); b.push(unit(n1, 0));
         pts.push(rho); a.push(unit(n1, 0)); b.push(unit(n1, 0));
-        Qap { n: s.n, tests: s.constraints.len(), pts, a, b, d0, rho }
+        Qap { n: s.n, pts, a, b, p0: vec![d0, rho], rem_pts, nu: 2, rho }
+    }
+
+    /// The QAP of Definition 4.6 (p26): each constraint's pairs on its own coset of the subgroup of order nu
+    /// (the least power of two above F_max), Booleanity at the points d_1..d_N, d_0 and the key point rho apart.
+    pub fn setup_cosets(s: &System<F>) -> Self {
+        let n1 = s.n + 1;
+        let core = s.core();
+        let nu = (s.f_max() + 1).next_power_of_two();
+        let omega = F::get_root_of_unity(nu as u64).expect("nu divides q - 1");
+        let gen = F::GENERATOR;
+        let deltas: Vec<F> = (0..core.len()).map(|t| gen.pow([t as u64 + 1])).collect();
+        let in_a_coset = |x: F| { let xn = x.pow([nu as u64]); deltas.iter().any(|d| d.pow([nu as u64]) == xn) };
+        // d_0..d_N and rho: small integers outside every coset
+        let mut p0 = vec![];
+        let mut k = 1_000_003u64;
+        while p0.len() < n1 + 1 { let x = F::from(k); if !in_a_coset(x) { p0.push(x); } k += 1; }
+        let rho = p0[n1];
+        let z0 = |x: F| p0.iter().map(|p| x - p).product::<F>();
+        let (mut pts, mut a, mut b) = (vec![], vec![], vec![]);
+        for (t, kk) in core.iter().enumerate() {
+            for e in 0..nu {
+                let p = deltas[t] * omega.pow([e as u64]);
+                pts.push(p);
+                if e < kk.products.len() {
+                    let (at, bt) = &kk.products[e];
+                    a.push(at.iter().map(|v| *v * z0(p)).collect()); b.push(bt.clone());
+                } else if e == kk.products.len() {
+                    a.push(unit::<F>(n1, 0).iter().map(|v| *v * z0(p)).collect()); b.push(kk.c.iter().map(|v| -*v).collect());
+                } else { a.push(vec![F::zero(); n1]); b.push(vec![F::zero(); n1]); }
+            }
+        }
+        let rem_pts = pts.clone();
+        for j in 1..n1 {                                      // Booleanity of w_j at d_j: (e_j - e_0, e_j)
+            pts.push(p0[j]);
+            let mut aj = unit::<F>(n1, j); aj[0] = -F::one();
+            a.push(aj); b.push(unit(n1, j));
+        }
+        pts.push(p0[0]); a.push(vec![F::zero(); n1]); b.push(unit(n1, 0));
+        pts.push(rho); a.push(unit(n1, 0)); b.push(unit(n1, 0));
+        Qap { n: s.n, pts, a, b, p0, rem_pts, nu, rho }
     }
     pub fn d(&self) -> usize { self.pts.len() }
-    pub fn test_pts(&self) -> &[F] { &self.pts[..2 * self.tests] }
-    pub fn z0(&self) -> Poly<F> { vanishing(&[self.d0, self.rho]) }
+    pub fn z0(&self) -> Poly<F> { vanishing(&self.p0) }
+    pub fn allowed(&self, k: usize) -> bool { k < self.rem_pts.len() && k % self.nu != 0 }
 }
 
 pub struct Coins<F: PrimeField> {
@@ -93,7 +135,7 @@ pub fn encrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, g: u64, c: &Coins<F>, 
     let gamma = c.pi * c.s;
     let kappa = gamma * lag[rho_idx];
     let zp_t: F = q.pts.iter().map(|p| c.tau - p).product();
-    let z0_t = (c.tau - q.d0) * (c.tau - q.rho);
+    let z0_t: F = q.p0.iter().map(|p| c.tau - p).product();
     let inv22 = c.om22.inverse().unwrap();
     let f = (0..n1).map(|i| {
         let (f0, f1) = (c.pi * c.y[i], c.pi * a_t[i]);
@@ -109,7 +151,7 @@ pub fn encrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, g: u64, c: &Coins<F>, 
     let mut quo = vec![];
     for _ in 0..q.d() - 1 { quo.push(P::G1::enc(c.zeta * pw)); pw *= c.tau; }
     let mut rem = vec![];
-    for k in (1..2 * q.tests).step_by(2) { rem.push((k, P::G1::enc(c.zeta2 * c.tau.pow([k as u64])))); }
+    for k in (0..q.rem_pts.len()).filter(|k| q.allowed(*k)) { rem.push((k, P::G1::enc(c.zeta2 * c.tau.pow([k as u64])))); }
     let qb = gamma * zp_t * c.zeta.inverse().unwrap();
     let rb = gamma * z0_t * c.zeta2.inverse().unwrap();
     let key = key_of(&P::GT::enc(kappa));
@@ -129,10 +171,10 @@ pub fn witness_polys<F: PrimeField>(q: &Qap<F>, w: &[bool]) -> Option<(Poly<F>, 
     let bw = interpolate(&q.pts, &q.b.iter().map(|v| dot(v, &wf)).collect::<Vec<_>>());
     let pw = &aw * &bw;
     let z0 = q.z0();
-    let tp = q.test_pts();
+    let tp = &q.rem_pts;
     let rvals: Vec<F> = tp.iter().map(|p| pw.evaluate(p) * z0.evaluate(p).inverse().unwrap()).collect();
     let r = interpolate(tp, &rvals);
-    if r.coeffs.iter().enumerate().any(|(k, c)| k % 2 == 0 && !c.is_zero()) { return None; }
+    if r.coeffs.iter().enumerate().any(|(k, c)| !q.allowed(k) && !c.is_zero()) { return None; }
     let mut ind = vec![F::zero(); q.d()]; ind[q.d() - 1] = F::one();
     let lrho = interpolate(&q.pts, &ind);
     let mut num = &(&pw - &lrho) - &(&z0 * &r);

@@ -75,3 +75,55 @@ fn real_bn254_pairings_decrypt() {
     let w2 = non_witnesses(&s, &w).into_iter().next().unwrap();
     assert!(decrypt(&q, &ct, &w2).is_none());
 }
+
+// ── the coset QAP (Definition 4.6): sums of products in one constraint ──
+fn planted_sums(rng: &mut StdRng, n: usize, m: usize, fmax: usize) -> (System<Fr>, Vec<bool>) {
+    let w: Vec<bool> = (0..=n).map(|i| i == 0 || rng.gen_bool(0.5)).collect();
+    let wf: Vec<Fr> = w.iter().map(|&b| if b { Fr::one() } else { Fr::zero() }).collect();
+    let sparse = |rng: &mut StdRng| -> Vec<Fr> { (0..=n).map(|_| if rng.gen_bool(0.3) { Fr::rand(rng) } else { Fr::zero() }).collect() };
+    let mut cons = Vec::new();
+    for _ in 0..m {
+        let f = rng.gen_range(1..=fmax);
+        let prods: Vec<(Vec<Fr>, Vec<Fr>)> = (0..f).map(|_| (sparse(rng), sparse(rng))).collect();
+        let lhs: Fr = prods.iter().map(|(a, b)| dot(a, &wf) * dot(b, &wf)).sum();
+        let mut c = sparse(rng);
+        let cw = dot(&c, &wf);
+        c[0] += lhs - cw;
+        cons.push(Constraint { products: prods, c });
+    }
+    (System::with_booleanity(n, cons), w)
+}
+
+#[test]
+fn coset_qap_criterion_with_sums_of_products() {
+    let mut rng = StdRng::seed_from_u64(4);
+    for _ in 0..5 {
+        let (s, w) = planted_sums(&mut rng, 7, 3, 6);
+        let q = Qap::setup_cosets(&s);
+        assert!(q.nu > s.f_max() && q.nu.is_power_of_two());
+        assert_eq!(q.d(), s.n + 2 + q.nu * s.core().len(), "D = N + 2 + nu n_c");
+        assert!(witness_polys(&q, &w).is_some());
+        for w2 in non_witnesses(&s, &w) { assert!(witness_polys(&q, &w2).is_none()); }
+    }
+}
+
+#[test]
+fn coset_layer_decrypts_mock_and_bn254() {
+    let mut rng = StdRng::seed_from_u64(5);
+    for round in 0..4 {
+        let (s, w) = planted_sums(&mut rng, 6 + round, 2 + round, 7);
+        let q = Qap::setup_cosets(&s);
+        let g = 1u64 << 8;
+        let c = Coins::sample(&mut rng, &q, g);
+        let msg: [u8; 32] = rng.gen();
+        let ct: Ciphertext<Fr, MockPairing> = encrypt(&q, g, &c, msg);
+        assert_eq!(decrypt(&q, &ct, &w).expect("a witness decrypts").0, msg);
+        for w2 in non_witnesses(&s, &w) { assert!(decrypt(&q, &ct, &w2).is_none()); }
+    }
+    let (s, w) = planted_sums(&mut rng, 5, 2, 5);
+    let q = Qap::setup_cosets(&s);
+    let c = Coins::sample(&mut rng, &q, 64);
+    let msg: [u8; 32] = rng.gen();
+    let ct: Ciphertext<Fr, Bn254> = encrypt(&q, 64, &c, msg);
+    assert_eq!(decrypt(&q, &ct, &w).expect("over BN254").0, msg);
+}
