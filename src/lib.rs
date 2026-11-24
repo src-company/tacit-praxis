@@ -6,6 +6,7 @@
 //!   - `group`:    the encoding [v]; `Mock` keeps the exponent itself (for algebra tests), real groups come later
 //!   - `opening`:  the factored table of Section 2.3: a QAP over pairs of points, two factors of width two, pairings
 //!   - `template`: the rank template of Section 2.2: one symmetric table, a test mask, a key in the corner, and the search
+pub mod ext;
 pub mod group;
 pub mod opening;
 pub mod pairing;
@@ -13,3 +14,4 @@ pub mod poly;
 pub mod system;
 pub mod template;
 pub mod weights;
+pub mod weights2;

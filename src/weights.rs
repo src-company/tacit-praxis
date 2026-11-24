@@ -76,19 +76,24 @@ pub fn key_of<T: core::fmt::Debug>(e: &T) -> [u8; 32] {
 }
 
 pub fn encrypt<F: PrimeField, G: Encoding<F>>(s: &System<F>, g: u64, c: &Coins<F>, msg: [u8; 32]) -> Ciphertext<G> {
-    let n1 = s.n + 1;
+    let tables: Vec<Vec<Vec<F>>> = (0..c.n()).map(|k| copy_table(s, c, k)).collect();
+    encrypt_tables(s.n, g, &tables, &c.y, &c.gamma, c.alpha, c.kappa, msg)
+}
+
+/// publish one table per copy (each already holding its masks, and the key in the key copy), with [gamma_c y_i]
+pub fn encrypt_tables<F: PrimeField, G: Encoding<F>>(n: usize, g: u64, tables: &[Vec<Vec<F>>], y: &[F], gamma: &[F], alpha: F, kappa: F, msg: [u8; 32]) -> Ciphertext<G> {
+    let n1 = n + 1;
     let (mut t, mut at, mut gy, mut agy) = (vec![], vec![], vec![], vec![]);
-    for k in 0..c.n() {
-        let tb = copy_table(s, c, k);
+    for (k, tb) in tables.iter().enumerate() {
         let (mut a, mut b) = (vec![], vec![]);
-        for i in 0..n1 { for j in i..n1 { a.push(G::enc(tb[i][j])); b.push(G::enc(c.alpha * tb[i][j])); } }
+        for i in 0..n1 { for j in i..n1 { a.push(G::enc(tb[i][j])); b.push(G::enc(alpha * tb[i][j])); } }
         t.push(a); at.push(b);
-        gy.push(c.y.iter().map(|y| G::enc(c.gamma[k] * y)).collect());
-        agy.push(c.y.iter().map(|y| G::enc(c.alpha * c.gamma[k] * y)).collect());
+        gy.push(y.iter().map(|v| G::enc(gamma[k] * v)).collect());
+        agy.push(y.iter().map(|v| G::enc(alpha * gamma[k] * v)).collect());
     }
-    let key = key_of(&G::enc(c.kappa));
+    let key = key_of(&G::enc(kappa));
     let mut masked = msg; for (m, kk) in masked.iter_mut().zip(key) { *m ^= kk; }
-    Ciphertext { n: s.n, g, t, at, gy, agy, phi: vec![], akappa: G::enc(c.alpha * c.kappa), masked }
+    Ciphertext { n, g, t, at, gy, agy, phi: vec![], akappa: G::enc(alpha * kappa), masked }
 }
 
 /// Combine every copy c along xi_c W_c-style weights given as a stack (one symmetric matrix per copy); returns
@@ -120,7 +125,19 @@ pub fn honest_stack<F: PrimeField>(phi: &[Vec<F>], w: &[bool]) -> Vec<Vec<Vec<F>
 pub fn decrypt<F: PrimeField, G: Encoding<F>>(ct: &Ciphertext<G>, phi: &[Vec<F>], w: &[bool]) -> Option<([u8; 32], i64)> {
     let wf: Vec<F> = w.iter().map(|&b| if b { F::one() } else { F::zero() }).collect();
     let xis: Vec<F> = phi.iter().map(|p| dot(p, &wf)).collect();
-    let (lambda, alambda) = combine_stack::<F, G>(ct, &honest_stack(phi, w));
+    decrypt_xi(ct, &xis, w)
+}
+
+/// the stack xi_c w w^T for given weights at w
+pub fn stack_of<F: PrimeField>(xis: &[F], w: &[bool]) -> Vec<Vec<Vec<F>>> {
+    let wf: Vec<F> = w.iter().map(|&b| if b { F::one() } else { F::zero() }).collect();
+    xis.iter().map(|xi| wf.iter().map(|a| wf.iter().map(|b| *xi * a * b).collect()).collect()).collect()
+}
+
+/// decrypt with the copies' weights at w given (the key copy is copy 0)
+pub fn decrypt_xi<F: PrimeField, G: Encoding<F>>(ct: &Ciphertext<G>, xis: &[F], w: &[bool]) -> Option<([u8; 32], i64)> {
+    let wf: Vec<F> = w.iter().map(|&b| if b { F::one() } else { F::zero() }).collect();
+    let (lambda, alambda) = combine_stack::<F, G>(ct, &stack_of(xis, w));
     // psi = y(w) sum_c gamma_c xi_c(w): its encoding from the published [gamma_c y_i]
     let (mut psi, mut apsi) = (G::zero(), G::zero());
     for k in 0..xis.len() { for i in 0..wf.len() { if w[i] { psi = psi.add(ct.gy[k][i].mul(xis[k])); apsi = apsi.add(ct.agy[k][i].mul(xis[k])); } } }
