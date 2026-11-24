@@ -33,3 +33,40 @@ fn bsgs_over_bn254_gt() {
         assert_eq!(bsgs(base, base.mul(fx(t)), 3000, None, &mut s), Some(t));
     }
 }
+
+#[test]
+fn parallel_search_matches_the_reference() {
+    use std::sync::atomic::AtomicU64;
+    use tacit_praxis::search::bsgs_par;
+    let mut rng = StdRng::seed_from_u64(7);
+    for bound in [1u64, 10, 1000, 100_000, 3_000_000] {
+        let base = Mock(Fr::rand(&mut rng));
+        for _ in 0..12 {
+            let t = rng.gen_range(-(bound as i64)..=bound as i64);
+            for threads in [1usize, 3, 8] {
+                let st = AtomicU64::new(0);
+                assert_eq!(bsgs_par(base, base.mul(fx(t)), bound, None, threads, &st), Some(t), "bound {bound}, {threads} threads");
+            }
+        }
+        let st = AtomicU64::new(0);
+        assert_eq!(bsgs_par(base, base.mul(fx(bound as i64 + 7)), bound, None, 4, &st), None, "outside the range: nothing");
+        assert_eq!(bsgs_par(base, Mock(Fr::rand(&mut rng)), bound, None, 4, &st), None, "a random target: nothing");
+        // a small table (m below sqrt(B)) still finds t, with more giant steps
+        let t = bound as i64 / 3;
+        assert_eq!(bsgs_par(base, base.mul(fx(-t)), bound, Some(3), 2, &st), Some(-t));
+    }
+}
+
+#[test]
+fn parallel_search_over_bn254_gt_uses_the_conjugate_class() {
+    use std::sync::atomic::AtomicU64;
+    use tacit_praxis::search::bsgs_par;
+    let mut rng = StdRng::seed_from_u64(8);
+    let base = GT::enc(Fr::rand(&mut rng));
+    let v = base.mul(fx(12345));
+    assert_eq!(v.class_fp(), GT::zero().sub(v).class_fp(), "V and -V share a fingerprint");
+    for t in [-40_000i64, -1, 0, 1, 777, 39_999] {
+        let st = AtomicU64::new(0);
+        assert_eq!(bsgs_par(base, base.mul(fx(t)), 40_000, None, 4, &st), Some(t));
+    }
+}

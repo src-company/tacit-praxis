@@ -248,8 +248,9 @@ pub fn decrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &G
     let fx = |t: i64| if t >= 0 { F::from(t as u64) } else { -F::from((-t) as u64) };
     let lp = alam.sub(ct.akappa.mul(xi_key)).sub(apsi.mul(fx(cw)));      // Lambda' = t * Psi^alpha
     let bound = (ct.n as u64 + 1) * (ct.g + 1);
-    let mut steps = 0u64;
-    let t = crate::search::bsgs::<F, P::GT>(apsi, lp, bound, None, &mut steps)?;
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let steps = std::sync::atomic::AtomicU64::new(0);
+    let t = crate::search::bsgs_par::<F, P::GT>(apsi, lp, bound, None, threads, &steps)?;
     let k = lam.sub(psi.mul(fx(cw + t))).mul(xi_key.inverse().unwrap());
     let key = key_of(&k);
     let mut m = ct.masked; for (b, kk) in m.iter_mut().zip(key) { *b ^= kk; }

@@ -7,7 +7,7 @@ use ark_ff::{PrimeField, Zero};
 pub trait Bilinear<F: PrimeField> {
     type G1: Encoding<F>;
     type G2: Encoding<F>;
-    type GT: Encoding<F>;
+    type GT: Encoding<F> + Send + Sync;
     fn pair(a: Self::G1, b: Self::G2) -> Self::GT;
     /// sum_i e(a_i, b_i) (a group overrides this with one shared final exponentiation)
     fn multi_pair(a: &[Self::G1], b: &[Self::G2]) -> Self::GT {
@@ -62,6 +62,12 @@ impl Encoding<Fr> for GT {
     fn sub(self, o: Self) -> Self { GT(self.0 - o.0) }
     fn mul(self, k: Fr) -> Self { GT(self.0 * k) }
     fn bytes(&self) -> Vec<u8> { ser(&self.0 .0) }
+    /// GT lies in the cyclotomic subgroup, where -V (the inverse) is the conjugate c0 - c1 w: c0 is the same for both signs,
+    /// so two limbs of c0 (Montgomery form, the same for every element) fingerprint the class with no inversion
+    fn class_fp(&self) -> u64 {
+        let c = &self.0 .0.c0;
+        c.c0.c0.0 .0[0] ^ c.c1.c0.0 .0[0].rotate_left(29) ^ c.c2.c1.0 .0[1].rotate_left(43)
+    }
     fn msm(b: &[Self], k: &[Fr]) -> Self {
         GT(PairingOutput::<ark_bn254::Bn254>::msm(&b.iter().map(|x| x.0).collect::<Vec<_>>(), k).expect("msm lengths"))
     }

@@ -13,6 +13,14 @@ pub trait Encoding<F: PrimeField>: Copy + PartialEq + core::fmt::Debug {
     fn bytes(&self) -> Vec<u8>;
     /// [v_0], [v_1], ... (a group overrides this with a shared fixed-base table)
     fn enc_many(v: &[F]) -> Vec<Self> { v.iter().map(|x| Self::enc(*x)).collect() }
+    /// a 64-bit fingerprint of the sign class {V, -V} (the search's "name"); a group overrides this with something cheaper
+    fn class_fp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let (x, y) = (self.bytes(), Self::zero().sub(*self).bytes());
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (if x <= y { x } else { y }).hash(&mut h);
+        h.finish()
+    }
     /// sum_i k_i [b_i] (a group overrides this with a multi-scalar multiplication)
     fn msm(bases: &[Self], k: &[F]) -> Self {
         assert_eq!(bases.len(), k.len());
