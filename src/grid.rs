@@ -9,7 +9,6 @@ use crate::opening::Qap;
 use crate::pairing::Bilinear;
 use crate::poly::{divide_by_linear, interpolate, lagrange_at, Poly};
 use crate::system::dot;
-use crate::template::centre;
 use ark_ff::PrimeField;
 use ark_poly::{DenseUVPolynomial, Polynomial};
 use rand::Rng;
@@ -19,9 +18,17 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Copy, Debug)] pub struct Leg { pub kind: LegKind, pub k2: usize, pub exp: usize }
 #[derive(Clone, Copy, Debug, PartialEq)] pub enum CopyId { U(usize), V(usize) }
 
-pub struct Grid { pub n: usize, pub k1: usize, pub k2: usize }
+/// `jq` and `jr` are the numbers of chunks of the quotient and remainder powers (Section 5.2; 1 and 1 publish them whole)
+pub struct Grid { pub n: usize, pub k1: usize, pub k2: usize, pub jq: usize, pub jr: usize }
 impl Grid {
-    pub fn new(n: usize, k1: usize, k2: usize) -> Self { assert_eq!(k1 * k2, n / 2, "K1 K2 = n/2"); Grid { n, k1, k2 } }
+    pub fn new(n: usize, k1: usize, k2: usize) -> Self { assert_eq!(k1 * k2, n / 2, "K1 K2 = n/2"); Grid { n, k1, k2, jq: 1, jr: 1 } }
+    pub fn chunks(mut self, jq: usize, jr: usize) -> Self { self.jq = jq; self.jr = jr; self }
+    /// the chunk lengths: Delta with J Delta >= D, and Delta' = nu n_c / J' (J' must divide n_c)
+    pub fn deltas<F: PrimeField>(&self, q: &Qap<F>) -> (usize, usize) {
+        let nc = q.rem_pts.len() / q.nu;
+        assert!(nc % self.jr == 0, "J' divides n_c");
+        ((q.d() + self.jq - 1) / self.jq, q.rem_pts.len() / self.jr)
+    }
     pub fn legs(&self) -> Vec<Leg> {
         let mut v = vec![];
         for kind in [LegKind::E, LegKind::O, LegKind::V] { for k2 in 0..self.k2 {
@@ -48,10 +55,26 @@ pub fn sample<F: PrimeField, R: Rng>(rng: &mut R, q: &Qap<F>, ext: &Ext<F>, grid
     let bad: Vec<F> = (0..grid.k1).map(|k| -ext.omega.pow([2 * k as u64]).inverse().unwrap()).collect();
     let eps = loop { let e = nz(rng); if !bad.contains(&e) { break e; } };
     Coins {
-        y: (0..=q.n).map(|_| F::rand(rng)).collect(), r: (0..=q.n).map(|_| rng.gen_range(2..=g + 1)).collect(), tau,
+        y: (0..=q.n).map(|_| F::rand(rng)).collect(), r: centered_r(rng, q.n, g), tau,
         om12: F::rand(rng), om22: nz(rng), alpha: nz(rng), pi: nz(rng), s: [nz(rng), nz(rng), nz(rng)], ups: nz(rng),
         zeta: nz(rng), zeta1: nz(rng), zeta2: nz(rng), eta: [nz(rng), nz(rng), nz(rng)], eps,
     }
+}
+
+/// the centered sampler D_g (Definition 5.3): r_1..r_N and r* uniform on {2..g+1}, r_0 = ceil(N(g+1)/2) + r* - floor(sum r_i / 2)
+pub fn centered_r<R: Rng>(rng: &mut R, n: usize, g: u64) -> Vec<u64> {
+    let rest: Vec<u64> = (0..n).map(|_| rng.gen_range(2..=g + 1)).collect();
+    let star = rng.gen_range(2..=g + 1);
+    let r0 = (n as u64 * (g + 1)).div_ceil(2) + star - rest.iter().sum::<u64>() / 2;
+    std::iter::once(r0).chain(rest).collect()
+}
+
+/// Dec's center for D_g: floor(ceil(N(g+1)/2) + (g+3)/2 (1 + wt(w) - N/2)), computed exactly
+pub fn centered_c(w: &[bool], g: u64) -> i64 {
+    let n = w.len() as i64 - 1;
+    let wt = w.iter().skip(1).filter(|&&b| b).count() as i64;
+    let a = (n * (g as i64 + 1) + 1).div_euclid(2);                  // ceil(N(g+1)/2)
+    (4 * a + (g as i64 + 3) * (2 + 2 * wt - n)).div_euclid(4)
 }
 
 pub struct Ciphertext<F: PrimeField, P: Bilinear<F>> {
@@ -60,8 +83,8 @@ pub struct Ciphertext<F: PrimeField, P: Bilinear<F>> {
     pub quo: Vec<P::G1>, pub rem: Vec<(usize, P::G1)>, pub ycol: Vec<P::G1>,
     pub h: Vec<Vec<[P::G2; 2]>>, pub ah: Vec<Vec<[P::G2; 2]>>,    // per leg, per j
     pub s: Vec<P::G2>, pub as_: Vec<P::G2>,                         // per leg
-    pub bquo: Vec<Vec<P::G2>>, pub abquo: Vec<Vec<P::G2>>,          // per k1, per leg
-    pub brem: Vec<Vec<P::G2>>, pub abrem: Vec<Vec<P::G2>>,
+    pub bquo: Vec<Vec<Vec<P::G2>>>, pub abquo: Vec<Vec<Vec<P::G2>>>,          // per k1, per leg, per chunk j
+    pub brem: Vec<Vec<Vec<P::G2>>>, pub abrem: Vec<Vec<Vec<P::G2>>>,
     pub btie: Vec<(usize, i8, Vec<P::G2>)>, pub abtie: Vec<(usize, i8, Vec<P::G2>)>,   // (a, iota, bases over e)
     pub akappa: P::GT, pub masked: [u8; 32],
 }
@@ -117,18 +140,23 @@ pub fn encrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &G
         (h0 - c.om12 * inv22 * h1, h1 * inv22)
     }).collect()).collect();
     let enc2 = |v: &Vec<Vec<(F, F)>>, s: F| v.iter().map(|row| row.iter().map(|(x, y)| [P::G2::enc(s * x), P::G2::enc(s * y)]).collect()).collect();
+    let (dq, dr) = grid.deltas(q);
     let mut quo = vec![]; let mut pw = F::one();
-    for _ in 0..q.d() { quo.push(P::G1::enc(c.zeta * pw)); pw *= c.tau; }                // k in [0, D-1]: h_oth may reach degree D-1
-    let rem = (0..q.rem_pts.len()).filter(|k| q.allowed(*k)).map(|k| (k, P::G1::enc(c.zeta1 * c.tau.pow([k as u64])))).collect();
+    for _ in 0..dq { quo.push(P::G1::enc(c.zeta * pw)); pw *= c.tau; }                      // k < Delta (J Delta >= D: h_oth may reach degree D-1)
+    let rem = (0..dr).filter(|k| q.allowed(*k)).map(|k| (k, P::G1::enc(c.zeta1 * c.tau.pow([k as u64])))).collect();
     let ycol = c.y.iter().map(|v| P::G1::enc(c.zeta2 * v)).collect();
     let (zi, zi1, zi2) = (c.zeta.inverse().unwrap(), c.zeta1.inverse().unwrap(), c.zeta2.inverse().unwrap());
     let gam = |k1: usize, li: usize| pik[k1] * sleg[li];
-    let bq: Vec<Vec<F>> = (0..grid.k1).map(|k1| (0..legs.len()).map(|li| {
+    let bq: Vec<Vec<Vec<F>>> = (0..grid.k1).map(|k1| (0..legs.len()).map(|li| {
         let key = k1 == 0 && li == 0;
-        gam(k1, li) * if key { zp_t } else { z_t } * zi
+        let b = gam(k1, li) * if key { zp_t } else { z_t } * zi;
+        (0..grid.jq).map(|j| b * c.tau.pow([(j * dq) as u64])).collect()
     }).collect()).collect();
-    let br: Vec<Vec<F>> = (0..grid.k1).map(|k1| (0..legs.len()).map(|li| gam(k1, li) * z0_t * zi1).collect()).collect();
-    let enc_m = |m: &Vec<Vec<F>>, s: F| m.iter().map(|row| row.iter().map(|x| P::G2::enc(s * x)).collect()).collect();
+    let br: Vec<Vec<Vec<F>>> = (0..grid.k1).map(|k1| (0..legs.len()).map(|li| {
+        let b = gam(k1, li) * z0_t * zi1;
+        (0..grid.jr).map(|j| b * c.tau.pow([(j * dr) as u64])).collect()
+    }).collect()).collect();
+    let enc_m = |m: &Vec<Vec<Vec<F>>>, s: F| m.iter().map(|row| row.iter().map(|ch| ch.iter().map(|x| P::G2::enc(s * x)).collect()).collect()).collect();
     let p_ups = c.ups.pow([ext.n as u64]) - ext.c0;
     let mut btie = vec![]; let mut abtie = vec![];
     for (a, iota) in I {
@@ -201,24 +229,16 @@ pub struct Combined<F: PrimeField, P: Bilinear<F>> { pub lam: P::GT, pub psi: P:
 pub fn decrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &Grid, phi: &[Vec<F>], ct: &Ciphertext<F, P>, w: &[bool]) -> Option<([u8; 32], i64)> {
     let cb = combine(q, ext, grid, phi, ct, w)?;
     let (lam, psi, alam, apsi, xi_key) = (cb.lam, cb.psi, cb.alam, cb.apsi, cb.xi_key);
-    let cw = centre(w, ct.g);
+    let cw = centered_c(w, ct.g);
     let fx = |t: i64| if t >= 0 { F::from(t as u64) } else { -F::from((-t) as u64) };
     let lp = alam.sub(ct.akappa.mul(xi_key)).sub(apsi.mul(fx(cw)));      // Lambda' = t * Psi^alpha
-    let bound = (ct.n as i64 + 1) * (ct.g as i64 + 1);
-    let (mut up, mut down) = (P::GT::zero(), P::GT::zero());
-    for d in 0..=bound {
-        if d > 0 { up = up.add(apsi); down = down.sub(apsi); }
-        for (t, val) in [(d, up), (-d, down)] {
-            if val == lp {
-                let k = lam.sub(psi.mul(fx(cw + t))).mul(xi_key.inverse().unwrap());
-                let key = key_of(&k);
-                let mut m = ct.masked; for (b, kk) in m.iter_mut().zip(key) { *b ^= kk; }
-                return Some((m, cw + t));
-            }
-            if d == 0 { break; }
-        }
-    }
-    None
+    let bound = (ct.n as u64 + 1) * (ct.g + 1);
+    let mut steps = 0u64;
+    let t = crate::search::bsgs::<F, P::GT>(apsi, lp, bound, None, &mut steps)?;
+    let k = lam.sub(psi.mul(fx(cw + t))).mul(xi_key.inverse().unwrap());
+    let key = key_of(&k);
+    let mut m = ct.masked; for (b, kk) in m.iter_mut().zip(key) { *b ^= kk; }
+    Some((m, cw + t))
 }
 
 /// the combination along the honest stack of w: (Lambda, Psi) and their alpha-copies (Figure 7, Comb)
@@ -260,28 +280,33 @@ pub fn combine<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &G
         acc
     }).collect();
     let yw = ct.ycol.iter().zip(w).filter(|(_, b)| **b).fold(P::G1::zero(), |a, (e, _)| a.add(*e));
-    let msm = |coeffs: &[F], pows: &[P::G1]| coeffs.iter().zip(pows).fold(P::G1::zero(), |a, (c, e)| a.add(e.mul(*c)));
-    let pkey = msm(&hkey.coeffs, &ct.quo);
-    let poth = msm(&hoth.coeffs, &ct.quo);
-    let prem = ct.rem.iter().fold(P::G1::zero(), |a, (k, e)| a.add(e.mul(r.coeffs.get(*k).copied().unwrap_or(F::zero()))));
-    let comb = |h: &Vec<Vec<[P::G2; 2]>>, bquo: &Vec<Vec<P::G2>>, brem: &Vec<Vec<P::G2>>, btie: &Vec<(usize, i8, Vec<P::G2>)>, s: &Vec<P::G2>| -> (P::GT, P::GT) {
+    let (dq, dr) = grid.deltas(q);
+    // chunk j of a polynomial: its coefficients of X^{j Delta} to X^{(j+1) Delta - 1}, summed against the powers k < Delta
+    let chunk_msm = |coeffs: &[F], j: usize| (0..dq).fold(P::G1::zero(), |a, k| match coeffs.get(j * dq + k) { Some(c) if !c.is_zero() => a.add(ct.quo[k].mul(*c)), _ => a });
+    if hkey.coeffs.len() > grid.jq * dq || hoth.coeffs.len() > grid.jq * dq { return None; }
+    let pkey: Vec<P::G1> = (0..grid.jq).map(|j| chunk_msm(&hkey.coeffs, j)).collect();
+    let poth: Vec<P::G1> = (0..grid.jq).map(|j| chunk_msm(&hoth.coeffs, j)).collect();
+    let prem: Vec<P::G1> = (0..grid.jr).map(|j| ct.rem.iter().fold(P::G1::zero(), |a, (k, e)| match r.coeffs.get(j * dr + *k) { Some(c) if !c.is_zero() => a.add(e.mul(*c)), _ => a })).collect();
+    let comb = |h: &Vec<Vec<[P::G2; 2]>>, bquo: &Vec<Vec<Vec<P::G2>>>, brem: &Vec<Vec<Vec<P::G2>>>, btie: &Vec<(usize, i8, Vec<P::G2>)>, s: &Vec<P::G2>| -> (P::GT, P::GT) {
         let mut lam = P::GT::zero();
         for (li, _) in legs.iter().enumerate() {
             let mut hw = [P::G2::zero(), P::G2::zero()];
             for (j, e) in h[li].iter().enumerate() { if w[j] { hw[0] = hw[0].add(e[0]); hw[1] = hw[1].add(e[1]); } }
             lam = lam.add(P::pair(fleg[li][0], hw[0])).add(P::pair(fleg[li][1], hw[1]));
         }
-        let mut oth = P::G2::zero(); let mut remb = P::G2::zero();
+        let mut oth = vec![P::G2::zero(); grid.jq]; let mut remb = vec![P::G2::zero(); grid.jr];
         for k1 in 0..grid.k1 { for (li, l) in legs.iter().enumerate() {
             let xi = xi_cell(k1, l);
-            if !(k1 == 0 && li == 0) { oth = oth.add(bquo[k1][li].mul(xi)); }
-            remb = remb.add(brem[k1][li].mul(xi));
+            if !(k1 == 0 && li == 0) { for j in 0..grid.jq { oth[j] = oth[j].add(bquo[k1][li][j].mul(xi)); } }
+            for j in 0..grid.jr { remb[j] = remb[j].add(brem[k1][li][j].mul(xi)); }
         } }
         let mut bw = P::G2::zero();
         for (idx, (_, _, bases)) in btie.iter().enumerate() {
             for (e, b) in bases.iter().enumerate() { if let Some(c) = x[idx].get(e) { if !c.is_zero() { bw = bw.add(b.mul(*c)); } } }
         }
-        lam = lam.sub(P::pair(pkey, bquo[0][0].mul(xi_key))).sub(P::pair(poth, oth)).sub(P::pair(prem, remb)).sub(P::pair(yw, bw));
+        for j in 0..grid.jq { lam = lam.sub(P::pair(pkey[j], bquo[0][0][j].mul(xi_key))).sub(P::pair(poth[j], oth[j])); }
+        for j in 0..grid.jr { lam = lam.sub(P::pair(prem[j], remb[j])); }
+        lam = lam.sub(P::pair(yw, bw));
         let psi = legs.iter().enumerate().fold(P::GT::zero(), |a, (li, _)| a.add(P::pair(fleg[li][0], s[li])));
         (lam, psi)
     };

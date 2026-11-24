@@ -18,6 +18,7 @@ impl<F: PrimeField> Bilinear<F> for MockPairing {
 }
 
 // ── BN254 ──
+fn ser<T: ark_serialize::CanonicalSerialize>(t: &T) -> Vec<u8> { let mut v = vec![]; t.serialize_compressed(&mut v).unwrap(); v }
 type Fr = ark_bn254::Fr;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)] pub struct G1(pub ark_bn254::G1Projective);
 #[derive(Clone, Copy, PartialEq, Eq, Debug)] pub struct G2(pub ark_bn254::G2Projective);
@@ -29,6 +30,7 @@ impl Encoding<Fr> for G1 {
     fn add(self, o: Self) -> Self { G1(self.0 + o.0) }
     fn sub(self, o: Self) -> Self { G1(self.0 - o.0) }
     fn mul(self, k: Fr) -> Self { G1(self.0 * k) }
+    fn bytes(&self) -> Vec<u8> { ser(&ark_ec::CurveGroup::into_affine(self.0)) }
 }
 impl Encoding<Fr> for G2 {
     fn enc(v: Fr) -> Self { G2(ark_bn254::G2Projective::generator() * v) }
@@ -36,6 +38,7 @@ impl Encoding<Fr> for G2 {
     fn add(self, o: Self) -> Self { G2(self.0 + o.0) }
     fn sub(self, o: Self) -> Self { G2(self.0 - o.0) }
     fn mul(self, k: Fr) -> Self { G2(self.0 * k) }
+    fn bytes(&self) -> Vec<u8> { ser(&ark_ec::CurveGroup::into_affine(self.0)) }
 }
 impl Encoding<Fr> for GT {
     fn enc(v: Fr) -> Self { GT(PairingOutput::<ark_bn254::Bn254>::generator() * v) }
@@ -43,6 +46,7 @@ impl Encoding<Fr> for GT {
     fn add(self, o: Self) -> Self { GT(self.0 + o.0) }
     fn sub(self, o: Self) -> Self { GT(self.0 - o.0) }
     fn mul(self, k: Fr) -> Self { GT(self.0 * k) }
+    fn bytes(&self) -> Vec<u8> { ser(&self.0 .0) }
 }
 pub struct Bn254;
 impl Bilinear<Fr> for Bn254 {

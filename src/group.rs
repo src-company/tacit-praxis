@@ -9,6 +9,8 @@ pub trait Encoding<F: PrimeField>: Copy + PartialEq + core::fmt::Debug {
     fn add(self, o: Self) -> Self;
     fn sub(self, o: Self) -> Self;
     fn mul(self, k: F) -> Self;
+    /// a canonical byte string (for search tables and the key oracle)
+    fn bytes(&self) -> Vec<u8>;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -20,4 +22,5 @@ impl<F: PrimeField> Encoding<F> for Mock<F> {
     fn add(self, o: Self) -> Self { Mock(self.0 + o.0) }
     fn sub(self, o: Self) -> Self { Mock(self.0 - o.0) }
     fn mul(self, k: F) -> Self { Mock(self.0 * k) }
+    fn bytes(&self) -> Vec<u8> { let mut v = vec![]; ark_serialize::CanonicalSerialize::serialize_compressed(&self.0, &mut v).unwrap(); v }
 }

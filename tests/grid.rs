@@ -79,3 +79,43 @@ fn grid_decrypts_over_bn254() {
     let ct: Ciphertext<Fr, Bn254> = encrypt(&q, &ext, &grid, &phi, 64, &c, msg);
     assert_eq!(decrypt(&q, &ext, &grid, &phi, &ct, &w).expect("over BN254").0, msg);
 }
+
+/// chunked powers (Section 5.2): J quotient chunks and J' remainder chunks decrypt the same, with fewer published powers
+#[test]
+fn chunked_powers_decrypt() {
+    let mut rng = StdRng::seed_from_u64(95);
+    let ext = Ext::new(4, Fr::from(5u64));
+    for (jq, jr) in [(1usize, 1usize), (2, 1), (3, 2), (5, 4)] {
+        let (s, w) = planted(&mut rng, 9, 4, 4);
+        let q = Qap::setup_cosets(&s);
+        if s.core().len() % jr != 0 { continue; }
+        let grid = Grid::new(4, 1, 2).chunks(jq, jr);
+        let phi = forms::<Fr, _>(&mut rng, s.n + 1, 4);
+        let c = sample(&mut rng, &q, &ext, &grid, 256);
+        let msg: [u8; 32] = rng.gen();
+        let ct: Ciphertext<Fr, MockPairing> = encrypt(&q, &ext, &grid, &phi, 256, &c, msg);
+        let (dq, dr) = grid.deltas(&q);
+        assert!(jq * dq >= q.d() && ct.quo.len() == dq, "J Delta >= D, and only Delta quotient powers");
+        assert!(ct.rem.iter().all(|(k, _)| *k < dr), "remainder powers below Delta'");
+        assert_eq!(decrypt(&q, &ext, &grid, &phi, &ct, &w).expect("chunked decrypts").0, msg, "J {jq}, J' {jr}");
+    }
+}
+
+/// the centered sampler keeps r(w) - c_w small and symmetric whatever the weight of w (Definition 5.3)
+#[test]
+fn centered_sampler_and_center() {
+    let mut rng = StdRng::seed_from_u64(96);
+    let (n, g) = (200usize, 1u64 << 12);
+    for wt in [0usize, 50, 100, 200] {
+        let mut maxdev = 0i64;
+        for _ in 0..200 {
+            let r = centered_r(&mut rng, n, g);
+            assert!(r[0] >= 2, "r_0 stays a positive integer");
+            let mut w = vec![false; n + 1]; w[0] = true; for i in 1..=wt { w[i] = true; }
+            let rw: i64 = r.iter().zip(&w).filter(|(_, b)| **b).map(|(x, _)| *x as i64).sum();
+            maxdev = maxdev.max((rw - centered_c(&w, g)).abs());
+        }
+        // about sqrt((1 + N/4)(g^2)/12): for N = 200, g = 4096 that is ~ 8,400; allow 6 sigma
+        assert!(maxdev < 6 * 8_500, "weight {wt}: max |r(w) - c_w| = {maxdev}");
+    }
+}
