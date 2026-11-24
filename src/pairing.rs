@@ -1,14 +1,19 @@
 //! A bilinear group for the factored scheme: encodings in G1, G2 and GT and a pairing. `MockPairing` keeps
 //! exponents (e(a, b) = ab) for algebra tests; `Bn254` is the real thing.
 use crate::group::{Encoding, Mock};
-use ark_ec::{pairing::{Pairing, PairingOutput}, PrimeGroup};
-use ark_ff::PrimeField;
+use ark_ec::{pairing::{Pairing, PairingOutput}, scalar_mul::{variable_base::VariableBaseMSM, ScalarMul}, CurveGroup, PrimeGroup};
+use ark_ff::{PrimeField, Zero};
 
 pub trait Bilinear<F: PrimeField> {
     type G1: Encoding<F>;
     type G2: Encoding<F>;
     type GT: Encoding<F>;
     fn pair(a: Self::G1, b: Self::G2) -> Self::GT;
+    /// sum_i e(a_i, b_i) (a group overrides this with one shared final exponentiation)
+    fn multi_pair(a: &[Self::G1], b: &[Self::G2]) -> Self::GT {
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(b).fold(Self::GT::zero(), |t, (x, y)| t.add(Self::pair(*x, *y)))
+    }
 }
 
 pub struct MockPairing;
@@ -31,6 +36,11 @@ impl Encoding<Fr> for G1 {
     fn sub(self, o: Self) -> Self { G1(self.0 - o.0) }
     fn mul(self, k: Fr) -> Self { G1(self.0 * k) }
     fn bytes(&self) -> Vec<u8> { ser(&ark_ec::CurveGroup::into_affine(self.0)) }
+    fn enc_many(v: &[Fr]) -> Vec<Self> { ark_bn254::G1Projective::generator().batch_mul(v).into_iter().map(|a| G1(a.into())).collect() }
+    fn msm(b: &[Self], k: &[Fr]) -> Self {
+        let aff = ark_bn254::G1Projective::normalize_batch(&b.iter().map(|x| x.0).collect::<Vec<_>>());
+        G1(ark_bn254::G1Projective::msm(&aff, k).expect("msm lengths"))
+    }
 }
 impl Encoding<Fr> for G2 {
     fn enc(v: Fr) -> Self { G2(ark_bn254::G2Projective::generator() * v) }
@@ -39,6 +49,11 @@ impl Encoding<Fr> for G2 {
     fn sub(self, o: Self) -> Self { G2(self.0 - o.0) }
     fn mul(self, k: Fr) -> Self { G2(self.0 * k) }
     fn bytes(&self) -> Vec<u8> { ser(&ark_ec::CurveGroup::into_affine(self.0)) }
+    fn enc_many(v: &[Fr]) -> Vec<Self> { ark_bn254::G2Projective::generator().batch_mul(v).into_iter().map(|a| G2(a.into())).collect() }
+    fn msm(b: &[Self], k: &[Fr]) -> Self {
+        let aff = ark_bn254::G2Projective::normalize_batch(&b.iter().map(|x| x.0).collect::<Vec<_>>());
+        G2(ark_bn254::G2Projective::msm(&aff, k).expect("msm lengths"))
+    }
 }
 impl Encoding<Fr> for GT {
     fn enc(v: Fr) -> Self { GT(PairingOutput::<ark_bn254::Bn254>::generator() * v) }
@@ -47,9 +62,16 @@ impl Encoding<Fr> for GT {
     fn sub(self, o: Self) -> Self { GT(self.0 - o.0) }
     fn mul(self, k: Fr) -> Self { GT(self.0 * k) }
     fn bytes(&self) -> Vec<u8> { ser(&self.0 .0) }
+    fn msm(b: &[Self], k: &[Fr]) -> Self {
+        GT(PairingOutput::<ark_bn254::Bn254>::msm(&b.iter().map(|x| x.0).collect::<Vec<_>>(), k).expect("msm lengths"))
+    }
 }
 pub struct Bn254;
 impl Bilinear<Fr> for Bn254 {
     type G1 = G1; type G2 = G2; type GT = GT;
     fn pair(a: G1, b: G2) -> GT { GT(ark_bn254::Bn254::pairing(a.0, b.0)) }
+    fn multi_pair(a: &[G1], b: &[G2]) -> GT {
+        let (pa, pb): (Vec<_>, Vec<_>) = a.iter().zip(b).filter(|(x, y)| !x.0.is_zero() && !y.0.is_zero()).map(|(x, y)| (x.0, y.0)).unzip();
+        GT(ark_bn254::Bn254::multi_pairing(pa, pb))
+    }
 }

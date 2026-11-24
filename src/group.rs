@@ -11,6 +11,13 @@ pub trait Encoding<F: PrimeField>: Copy + PartialEq + core::fmt::Debug {
     fn mul(self, k: F) -> Self;
     /// a canonical byte string (for search tables and the key oracle)
     fn bytes(&self) -> Vec<u8>;
+    /// [v_0], [v_1], ... (a group overrides this with a shared fixed-base table)
+    fn enc_many(v: &[F]) -> Vec<Self> { v.iter().map(|x| Self::enc(*x)).collect() }
+    /// sum_i k_i [b_i] (a group overrides this with a multi-scalar multiplication)
+    fn msm(bases: &[Self], k: &[F]) -> Self {
+        assert_eq!(bases.len(), k.len());
+        bases.iter().zip(k).fold(Self::zero(), |a, (b, c)| if c.is_zero() { a } else { a.add(b.mul(*c)) })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
