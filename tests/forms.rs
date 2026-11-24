@@ -63,3 +63,50 @@ fn grid_with_seed_forms() {
         }
     }
 }
+
+/// RingForms (the seeded matrix, never expanded) gives the same values and substitutions as the expanded rows
+#[test]
+fn ring_forms_match_the_expanded_rows() {
+    let mut rng = StdRng::seed_from_u64(53);
+    for (nu, k, d) in [(1usize, 1usize, 2usize), (9, 1, 2), (13, 2, 4), (30, 3, 8), (64, 2, 8), (100, 4, 16)] {
+        let rf = RingForms::<Fr>::from_seed(b"ring", nu, k, d);
+        let dense = forms_from_seed::<Fr>(b"ring", nu, k, d);
+        assert_eq!((rf.n(), rf.n1()), (dense.n(), dense.n1()));
+        let wb: Vec<Fr> = (0..=nu).map(|i| if i == 0 || rng.gen_bool(0.5) { Fr::one() } else { Fr::zero() }).collect();
+        let wr: Vec<Fr> = (0..=nu).map(|i| if i == 0 { Fr::one() } else { Fr::rand(&mut rng) }).collect();
+        for w in [&wb, &wr] { assert_eq!(rf.apply(w), dense.apply(w), "apply at ({nu}, {k}, {d})"); }
+        for x in [Fr::zero(), Fr::one(), -Fr::one(), Fr::rand(&mut rng)] { assert_eq!(rf.subst(x), dense.subst(x), "subst at ({nu}, {k}, {d})"); }
+    }
+}
+
+/// the grid decrypts with RingForms exactly as with the expanded forms
+#[test]
+fn grid_with_ring_forms() {
+    let mut rng = StdRng::seed_from_u64(54);
+    let (k, d, k1, k2) = (1usize, 4usize, 2usize, 2usize);
+    let n = (k + 1) * d;
+    let ext = Ext::new(n, Fr::from(5u64));
+    let grid = Grid::new(n, k1, k2);
+    let nu = 8;
+    let mut done = 0;
+    while done < 2 {
+        let w: Vec<bool> = (0..=nu).map(|i| i == 0 || rng.gen_bool(0.5)).collect();
+        let wf: Vec<Fr> = w.iter().map(|&b| if b { Fr::one() } else { Fr::zero() }).collect();
+        let (a, b) = ((0..=nu).map(|_| Fr::rand(&mut rng)).collect::<Vec<_>>(), (0..=nu).map(|_| Fr::rand(&mut rng)).collect::<Vec<_>>());
+        let mut c: Vec<Fr> = vec![Fr::zero(); nu + 1]; c[0] = dot(&a, &wf) * dot(&b, &wf);
+        let s = System::with_booleanity(nu, vec![Constraint::dense(vec![(a, b)], c)]);
+        let q = Qap::setup_cosets(&s);
+        let seed: [u8; 13] = rng.gen();
+        let rf = RingForms::<Fr>::from_seed(&seed, nu, k, d);
+        let z = rf.apply(&wf);
+        if ext.mul(&z, &ext.sigma(&z, n / 2 - 1))[0].is_zero() { continue; }          // a zero key weight is Dec's bottom
+        let coins = sample(&mut rng, &q, &ext, &grid, 256);
+        let msg: [u8; 32] = rng.gen();
+        let ct: Ciphertext<Fr, MockPairing> = encrypt(&q, &ext, &grid, &rf, 256, &coins, msg);
+        assert_eq!(decrypt(&q, &ext, &grid, &rf, &ct, &w).expect("decrypts with ring forms").0, msg);
+        let dense = forms_from_seed::<Fr>(&seed, nu, k, d);
+        let ct2: Ciphertext<Fr, MockPairing> = encrypt(&q, &ext, &grid, &dense, 256, &coins, msg);
+        assert_eq!(ct2.masked, ct.masked, "the same coins give the same ciphertext key");
+        done += 1;
+    }
+}

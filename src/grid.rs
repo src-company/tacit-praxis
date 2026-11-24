@@ -4,12 +4,12 @@
 //! right factors' first coordinates; the cancellation column [zeta'' y_i]_1 with the tie and cross bases removes them on
 //! stacks that satisfy the ties (the honest one among them), by the cancellation polynomials of Equation (6).
 use crate::ext::Ext;
+use crate::forms::Forms;
 use crate::group::Encoding;
 use crate::opening::Qap;
 use crate::pairing::Bilinear;
 use crate::fastpoly::Poly;
 use crate::opening::at_tau;
-use crate::system::dot;
 use ark_ff::PrimeField;
 use ark_poly::DenseUVPolynomial;
 use rand::Rng;
@@ -110,16 +110,9 @@ pub fn key_of<T: core::fmt::Debug>(e: &T) -> [u8; 32] {
 /// the index set I of (a, iota): ([3] x {-1, 0, 1}) minus (1, -1)
 pub const I: [(usize, i8); 8] = [(1, 0), (1, 1), (2, -1), (2, 0), (2, 1), (3, -1), (3, 0), (3, 1)];
 
-fn subst_vec<F: PrimeField>(phi: &[Vec<F>], x: F) -> Vec<F> {
-    // the vector z[x] = sum_e phi_e x^e
-    let n1 = phi[0].len();
-    let mut out = vec![F::zero(); n1];
-    let mut p = F::one();
-    for f in phi { for i in 0..n1 { out[i] += p * f[i]; } p *= x; }
-    out
-}
+fn subst_vec<F: PrimeField>(phi: &(impl Forms<F> + ?Sized), x: F) -> Vec<F> { phi.subst(x) }     // z[x] = sum_e phi_e x^e
 
-pub fn encrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &Grid, phi: &[Vec<F>], g: u64, c: &Coins<F>, msg: [u8; 32]) -> Ciphertext<F, P> {
+pub fn encrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &Grid, phi: &(impl Forms<F> + ?Sized), g: u64, c: &Coins<F>, msg: [u8; 32]) -> Ciphertext<F, P> {
     let n1 = q.n + 1;
     let lag = q.tree.lagrange_at(c.tau);
     let (a_t, b_t) = (at_tau(&q.a, &lag, n1), at_tau(&q.b, &lag, n1));
@@ -213,9 +206,9 @@ fn div_p<F: PrimeField>(a: &[F], n: usize, c0: F) -> Option<Vec<F>> {
 fn scale_pow<F: PrimeField>(a: &[F], x: F) -> Vec<F> { let mut p = F::one(); a.iter().map(|c| { let v = *c * p; p *= x; v }).collect() }
 
 /// the cancellation polynomials x^iota_a of Equation (6), for (a, iota) in I, from the weights at w
-pub fn cancellation<F: PrimeField>(ext: &Ext<F>, grid: &Grid, phi: &[Vec<F>], w: &[F], u: &[F], v: &[F]) -> Option<Vec<Vec<F>>> {
+pub fn cancellation<F: PrimeField>(ext: &Ext<F>, grid: &Grid, phi: &(impl Forms<F> + ?Sized), w: &[F], u: &[F], v: &[F]) -> Option<Vec<Vec<F>>> {
     let n = ext.n; let om = ext.omega;
-    let z: Vec<F> = phi.iter().map(|p| dot(p, w)).collect();
+    let z: Vec<F> = phi.apply(w);
     let (zm, zo, zp) = (scale_pow(&z, -om.inverse().unwrap()), scale_pow(&z, -F::one()), scale_pow(&z, -om));
     let (mut uw, mut vw, mut u1, mut v1, mut u2) = (vec![F::zero(); n], vec![F::zero(); n], vec![F::zero(); n], vec![F::zero(); n], vec![F::zero(); n]);
     for leg in grid.legs() { for k1 in 0..grid.k1 {
@@ -241,7 +234,7 @@ pub fn cancellation<F: PrimeField>(ext: &Ext<F>, grid: &Grid, phi: &[Vec<F>], w:
 
 pub struct Combined<F: PrimeField, P: Bilinear<F>> { pub lam: P::GT, pub psi: P::GT, pub alam: P::GT, pub apsi: P::GT, pub xi_key: F }
 
-pub fn decrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &Grid, phi: &[Vec<F>], ct: &Ciphertext<F, P>, w: &[bool]) -> Option<([u8; 32], i64)> {
+pub fn decrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &Grid, phi: &(impl Forms<F> + ?Sized), ct: &Ciphertext<F, P>, w: &[bool]) -> Option<([u8; 32], i64)> {
     let cb = combine(q, ext, grid, phi, ct, w)?;
     let (lam, psi, alam, apsi, xi_key) = (cb.lam, cb.psi, cb.alam, cb.apsi, cb.xi_key);
     let cw = centered_c(w, ct.g);
@@ -258,10 +251,10 @@ pub fn decrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &G
 }
 
 /// the combination along the honest stack of w: (Lambda, Psi) and their alpha-copies (Figure 7, Comb)
-pub fn combine<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &Grid, phi: &[Vec<F>], ct: &Ciphertext<F, P>, w: &[bool]) -> Option<Combined<F, P>> {
+pub fn combine<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &Grid, phi: &(impl Forms<F> + ?Sized), ct: &Ciphertext<F, P>, w: &[bool]) -> Option<Combined<F, P>> {
     let wf: Vec<F> = w.iter().map(|&b| if b { F::one() } else { F::zero() }).collect();
     let n = ext.n;
-    let z: Vec<F> = phi.iter().map(|p| dot(p, &wf)).collect();
+    let z: Vec<F> = phi.apply(&wf);
     let u = ext.mul(&z, &ext.sigma(&z, n / 2 - 1));
     let v = ext.mul(&z, &ext.sigma(&z, n / 2));
     let xi_key = u[0];
