@@ -13,7 +13,7 @@ fn planted(rng: &mut StdRng, n: usize, m: usize) -> (System<Fr>, Vec<bool>) {
     let wf: Vec<Fr> = w.iter().map(|&b| if b { Fr::one() } else { Fr::zero() }).collect();
     let sparse = |rng: &mut StdRng| -> Vec<Fr> { (0..=n).map(|_| if rng.gen_bool(0.3) { Fr::rand(rng) } else { Fr::zero() }).collect() };
     let mut cons = Vec::new();
-    for _ in 0..m { let (a, b) = (sparse(rng), sparse(rng)); let mut c = sparse(rng); let cw = dot(&c, &wf); c[0] += dot(&a, &wf) * dot(&b, &wf) - cw; cons.push(Constraint { products: vec![(a, b)], c }); }
+    for _ in 0..m { let (a, b) = (sparse(rng), sparse(rng)); let mut c = sparse(rng); let cw = dot(&c, &wf); c[0] += dot(&a, &wf) * dot(&b, &wf) - cw; cons.push(Constraint::dense(vec![(a, b)], c)); }
     (System::with_booleanity(n, cons), w)
 }
 

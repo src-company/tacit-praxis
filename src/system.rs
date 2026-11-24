@@ -3,13 +3,27 @@
 //! every system (added by `with_booleanity`), so a witness lies in {0,1}^{N+1}.
 use ark_ff::PrimeField;
 
+/// a sparse vector of F^{N+1}: (index, value) with nonzero values
+pub type SVec<F> = Vec<(usize, F)>;
+
 #[derive(Clone, Debug)]
 pub struct Constraint<F: PrimeField> {
-    /// the pairs (a_f, b_f) of the products, dense vectors of length N+1
-    pub products: Vec<(Vec<F>, Vec<F>)>,
+    /// the pairs (a_f, b_f) of the products, sparse
+    pub products: Vec<(SVec<F>, SVec<F>)>,
     /// the right-hand side c_t (multiplied by w_0)
-    pub c: Vec<F>,
+    pub c: SVec<F>,
 }
+
+impl<F: PrimeField> Constraint<F> {
+    /// from dense vectors of length N+1
+    pub fn dense(products: Vec<(Vec<F>, Vec<F>)>, c: Vec<F>) -> Self {
+        Constraint { products: products.into_iter().map(|(a, b)| (sparse(a), sparse(b))).collect(), c: sparse(c) }
+    }
+}
+
+pub fn sparse<F: PrimeField>(v: Vec<F>) -> SVec<F> { v.into_iter().enumerate().filter(|(_, x)| !x.is_zero()).collect() }
+pub fn sdot<F: PrimeField>(v: &[(usize, F)], w: &[F]) -> F { v.iter().map(|(i, x)| *x * w[*i]).sum() }
+pub fn densify<F: PrimeField>(v: &[(usize, F)], len: usize) -> Vec<F> { let mut o = vec![F::zero(); len]; for (i, x) in v { o[*i] += x; } o }
 
 #[derive(Clone, Debug)]
 pub struct System<F: PrimeField> {
@@ -26,14 +40,14 @@ impl<F: PrimeField> System<F> {
     /// a system of `n` unknowns with the given constraints and the Booleanity of every unknown
     pub fn with_booleanity(n: usize, mut constraints: Vec<Constraint<F>>) -> Self {
         for j in 1..=n {
-            constraints.push(Constraint { products: vec![(unit(n + 1, j), unit(n + 1, j))], c: unit(n + 1, j) });
+            constraints.push(Constraint { products: vec![(vec![(j, F::one())], vec![(j, F::one())])], c: vec![(j, F::one())] });
         }
         System { n, constraints, n_bool: n }
     }
     /// the residual of constraint t at an assignment (w_0 must be 1)
     pub fn residual(&self, t: usize, w: &[F]) -> F {
         let k = &self.constraints[t];
-        k.products.iter().map(|(a, b)| dot(a, w) * dot(b, w)).sum::<F>() - w[0] * dot(&k.c, w)
+        k.products.iter().map(|(a, b)| sdot(a, w) * sdot(b, w)).sum::<F>() - w[0] * sdot(&k.c, w)
     }
     /// the constraints other than Booleanity
     pub fn core(&self) -> &[Constraint<F>] { &self.constraints[..self.constraints.len() - self.n_bool] }
@@ -51,8 +65,8 @@ impl<F: PrimeField> System<F> {
             for i in 0..n1 { if x[i].is_zero() && y[i].is_zero() { continue; }
                 for j in 0..n1 { m[i][j] += s * half * (x[i] * y[j] + y[i] * x[j]); } }
         };
-        for (a, b) in &k.products { add_sym(a, b, F::one()); }
-        add_sym(&unit(n1, 0), &k.c, -F::one());
+        for (a, b) in &k.products { add_sym(&densify(a, n1), &densify(b, n1), F::one()); }
+        add_sym(&unit(n1, 0), &densify(&k.c, n1), -F::one());
         m
     }
 }

@@ -46,7 +46,7 @@ fn grid_with_seed_forms() {
         let wf: Vec<Fr> = w.iter().map(|&b| if b { Fr::one() } else { Fr::zero() }).collect();
         let (a, b) = ((0..=nu).map(|_| Fr::rand(&mut rng)).collect::<Vec<_>>(), (0..=nu).map(|_| Fr::rand(&mut rng)).collect::<Vec<_>>());
         let mut c: Vec<Fr> = vec![Fr::zero(); nu + 1]; c[0] = dot(&a, &wf) * dot(&b, &wf);
-        let s = System::with_booleanity(nu, vec![Constraint { products: vec![(a, b)], c }]);
+        let s = System::with_booleanity(nu, vec![Constraint::dense(vec![(a, b)], c)]);
         let q = Qap::setup_cosets(&s);
         let seed: [u8; 13] = rng.gen();
         let phi = forms_from_seed::<Fr>(&seed, nu, k, d);

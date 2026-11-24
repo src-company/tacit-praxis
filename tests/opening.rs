@@ -17,7 +17,7 @@ fn planted(rng: &mut StdRng, n: usize, m: usize) -> (System<Fr>, Vec<bool>) {
         let mut c = sparse(rng);
         let cw = dot(&c, &wf);
         c[0] += dot(&a, &wf) * dot(&b, &wf) - cw;
-        cons.push(Constraint { products: vec![(a, b)], c });
+        cons.push(Constraint::dense(vec![(a, b)], c));
     }
     (System::with_booleanity(n, cons), w)
 }
@@ -89,7 +89,7 @@ fn planted_sums(rng: &mut StdRng, n: usize, m: usize, fmax: usize) -> (System<Fr
         let mut c = sparse(rng);
         let cw = dot(&c, &wf);
         c[0] += lhs - cw;
-        cons.push(Constraint { products: prods, c });
+        cons.push(Constraint::dense(prods, c));
     }
     (System::with_booleanity(n, cons), w)
 }

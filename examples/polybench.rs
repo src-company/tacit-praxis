@@ -9,7 +9,7 @@ type Fr = ark_bn254::Fr;
 fn main() {
     let mut rng = StdRng::seed_from_u64(3);
     let mut last = (0f64, 0f64);
-    for n in [1usize << 11, 1 << 12, 1 << 13] {
+    for n in [1usize << 12, 1 << 13, 1 << 14, 1 << 15] {
         let w: Vec<bool> = (0..=n).map(|i| i == 0 || rng.gen_bool(0.5)).collect();
         let wf: Vec<Fr> = w.iter().map(|&b| if b { Fr::one() } else { Fr::zero() }).collect();
         let sp = |rng: &mut StdRng| -> Vec<Fr> { (0..=n).map(|_| if rng.gen_bool(0.01) { Fr::rand(rng) } else { Fr::zero() }).collect() };
@@ -17,7 +17,7 @@ fn main() {
             let prods: Vec<(Vec<Fr>, Vec<Fr>)> = (0..3).map(|_| (sp(&mut rng), sp(&mut rng))).collect();
             let lhs: Fr = prods.iter().map(|(a, b)| dot(a, &wf) * dot(b, &wf)).sum();
             let mut c = sp(&mut rng); let cw = dot(&c, &wf); c[0] += lhs - cw;
-            Constraint { products: prods, c }
+            Constraint::dense(prods, c)
         }).collect();
         let s = System::with_booleanity(n, cons);
         let t = Instant::now(); let q = Qap::setup_cosets(&s); let ts = t.elapsed().as_secs_f64();

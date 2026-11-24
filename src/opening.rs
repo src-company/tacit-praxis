@@ -11,7 +11,7 @@ use crate::group::Encoding;
 use crate::pairing::Bilinear;
 use crate::fastpoly::{mul, vanishing, Divisor, Tree};
 use crate::poly::{divide_by_linear, Poly};
-use crate::system::{unit, System};
+use crate::system::{sdot, System};
 use crate::template::centre;
 use ark_ff::PrimeField;
 use ark_poly::DenseUVPolynomial;
@@ -37,8 +37,6 @@ pub struct Qap<F: PrimeField> {
     pub lrho: Poly<F>,        // L_rho(X)
 }
 
-pub fn sparse<F: PrimeField>(v: Vec<F>) -> Vec<(usize, F)> { v.into_iter().enumerate().filter(|(_, x)| !x.is_zero()).collect() }
-pub fn sdot<F: PrimeField>(row: &[(usize, F)], w: &[F]) -> F { row.iter().map(|(i, x)| *x * w[*i]).sum() }
 /// the values at tau of every column: sum_p row_p[i] L_p(tau)
 pub fn at_tau<F: PrimeField>(rows: &[Vec<(usize, F)>], lag: &[F], n1: usize) -> Vec<F> {
     let mut o = vec![F::zero(); n1];
@@ -49,22 +47,21 @@ pub fn at_tau<F: PrimeField>(rows: &[Vec<(usize, F)>], lag: &[F], n1: usize) -> 
 impl<F: PrimeField> Qap<F> {
     pub fn setup(s: &System<F>) -> Self {
         for k in &s.constraints { assert_eq!(k.products.len(), 1, "this layer takes R1CS: one product per constraint"); }
-        let n1 = s.n + 1;
         let (d0, rho) = (F::from(1_000_003u64), F::from(1_000_033u64));
         let z0 = |x: F| (x - d0) * (x - rho);
         let (mut pts, mut a, mut b) = (vec![], vec![], vec![]);
         for (t, k) in s.constraints.iter().enumerate() {
             let delta = F::from(t as u64 + 1);
             let (at, bt) = &k.products[0];
-            pts.push(delta); a.push(at.iter().map(|v| *v * z0(delta)).collect()); b.push(bt.clone());
-            pts.push(-delta); a.push(unit::<F>(n1, 0).iter().map(|v| *v * z0(-delta)).collect()); b.push(k.c.iter().map(|v| -*v).collect());
+            pts.push(delta); a.push(at.iter().map(|(i, v)| (*i, *v * z0(delta))).collect::<Vec<_>>()); b.push(bt.clone());
+            pts.push(-delta); a.push(vec![(0, z0(-delta))]); b.push(k.c.iter().map(|(i, v)| (*i, -*v)).collect());
         }
         let rem_pts = pts.clone();
-        pts.push(d0); a.push(vec![F::zero(); n1]); b.push(unit(n1, 0));
-        pts.push(rho); a.push(unit(n1, 0)); b.push(unit(n1, 0));
+        pts.push(d0); a.push(vec![]); b.push(vec![(0, F::one())]);
+        pts.push(rho); a.push(vec![(0, F::one())]); b.push(vec![(0, F::one())]);
         let (p0, rem_tree) = (vec![d0, rho], Tree::new(&rem_pts));
         let z0 = vanishing(&p0);
-        Self::finish(s.n, pts, a.into_iter().map(sparse).collect(), b.into_iter().map(sparse).collect(), p0, rem_pts, rem_tree, z0, 2, rho)
+        Self::finish(s.n, pts, a, b, p0, rem_pts, rem_tree, z0, 2, rho)
     }
 
     /// The QAP of Definition 4.6 (p26): each constraint's pairs on its own coset of the subgroup of order nu
@@ -95,9 +92,9 @@ impl<F: PrimeField> Qap<F> {
                 let zp = z0v[t * nu + e];
                 if e < kk.products.len() {
                     let (at, bt) = &kk.products[e];
-                    a.push(sparse(at.iter().map(|v| *v * zp).collect())); b.push(sparse(bt.clone()));
+                    a.push(at.iter().map(|(i, v)| (*i, *v * zp)).collect()); b.push(bt.clone());
                 } else if e == kk.products.len() {
-                    a.push(vec![(0, zp)]); b.push(sparse(kk.c.iter().map(|v| -*v).collect()));
+                    a.push(vec![(0, zp)]); b.push(kk.c.iter().map(|(i, v)| (*i, -*v)).collect());
                 } else { a.push(vec![]); b.push(vec![]); }
             }
         }

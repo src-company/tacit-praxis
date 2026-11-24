@@ -21,7 +21,7 @@ fn planted(rng: &mut StdRng, n: usize, m: usize, fmax: usize) -> (System<Fr>, Ve
         let mut c = sparse(rng);
         let cw = dot(&c, &wf);
         c[0] += lhs - cw;
-        cons.push(Constraint { products: prods, c });
+        cons.push(Constraint::dense(prods, c));
     }
     (System::with_booleanity(n, cons), w)
 }

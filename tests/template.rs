@@ -17,8 +17,8 @@ fn v(xs: &[i64]) -> Vec<F> { xs.iter().map(|&x| f(x)).collect() }
 /// Example 2.1: w1 w3 = 1 and w2 (w1 + w3) = rhs, with the Booleanity of w1, w2, w3
 fn toy(rhs: i64) -> System<F> {
     System::with_booleanity(3, vec![
-        Constraint { products: vec![(unit(4, 1), unit(4, 3))], c: unit(4, 0) },
-        Constraint { products: vec![(unit(4, 2), v(&[0, 1, 0, 1]))], c: v(&[rhs, 0, 0, 0]) },
+        Constraint::dense(vec![(unit(4, 1), unit(4, 3))], unit(4, 0)),
+        Constraint::dense(vec![(unit(4, 2), v(&[0, 1, 0, 1]))], v(&[rhs, 0, 0, 0])),
     ])
 }
 
@@ -95,7 +95,7 @@ fn planted(rng: &mut StdRng, n: usize, m: usize, products: usize) -> (System<Fr>
         let mut c = sparse(rng);
         let cw = dot(&c, &wf);
         c[0] += lhs - cw;                                  // so that c(w) = sum a(w) b(w): w satisfies it
-        cons.push(Constraint { products: prods, c });
+        cons.push(Constraint::dense(prods, c));
     }
     let s = System::with_booleanity(n, cons);
     assert!(s.is_witness(&wf));
