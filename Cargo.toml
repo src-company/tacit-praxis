@@ -17,3 +17,8 @@ sha2 = "0.10"
 
 [profile.test]
 opt-level = 2
+
+[features]
+default = []
+# multi-threaded MSMs, fixed-base tables, FFTs and pairings (arkworks with rayon); for the full-parameter runs
+parallel = ["ark-ec/parallel", "ark-ff/parallel", "ark-poly/parallel", "ark-std/parallel"]
