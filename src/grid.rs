@@ -7,10 +7,11 @@ use crate::ext::Ext;
 use crate::group::Encoding;
 use crate::opening::Qap;
 use crate::pairing::Bilinear;
-use crate::poly::{divide_by_linear, interpolate, lagrange_at, Poly};
+use crate::fastpoly::Poly;
+use crate::opening::at_tau;
 use crate::system::dot;
 use ark_ff::PrimeField;
-use ark_poly::{DenseUVPolynomial, Polynomial};
+use ark_poly::DenseUVPolynomial;
 use rand::Rng;
 use sha2::{Digest, Sha256};
 
@@ -120,9 +121,8 @@ fn subst_vec<F: PrimeField>(phi: &[Vec<F>], x: F) -> Vec<F> {
 
 pub fn encrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &Grid, phi: &[Vec<F>], g: u64, c: &Coins<F>, msg: [u8; 32]) -> Ciphertext<F, P> {
     let n1 = q.n + 1;
-    let lag = lagrange_at(&q.pts, c.tau);
-    let a_t: Vec<F> = (0..n1).map(|i| (0..q.d()).map(|p| q.a[p][i] * lag[p]).sum()).collect();
-    let b_t: Vec<F> = (0..n1).map(|i| (0..q.d()).map(|p| q.b[p][i] * lag[p]).sum()).collect();
+    let lag = q.tree.lagrange_at(c.tau);
+    let (a_t, b_t) = (at_tau(&q.a, &lag, n1), at_tau(&q.b, &lag, n1));
     let rho_idx = q.d() - 1;
     let z_t: F = q.pts[..rho_idx].iter().map(|p| c.tau - p).product();        // Z(tau), over P minus rho
     let zp_t = z_t * (c.tau - q.rho);
@@ -266,20 +266,8 @@ pub fn combine<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &G
     let xi_key = u[0];
     if xi_key.is_zero() { return None; }
     // quotients and remainder (Equation (4))
-    let aw = interpolate(&q.pts, &q.a.iter().map(|x| dot(x, &wf)).collect::<Vec<_>>());
-    let bw = interpolate(&q.pts, &q.b.iter().map(|x| dot(x, &wf)).collect::<Vec<_>>());
-    let pw = &aw * &bw;
-    let z0 = q.z0();
-    let rvals: Vec<F> = q.rem_pts.iter().map(|p| pw.evaluate(p) * z0.evaluate(p).inverse().unwrap()).collect();
-    let r = interpolate(&q.rem_pts, &rvals);
-    if r.coeffs.iter().enumerate().any(|(k, c)| !q.allowed(k) && !c.is_zero()) { return None; }
-    let mut ind = vec![F::zero(); q.d()]; ind[q.d() - 1] = F::one();
-    let lrho = interpolate(&q.pts, &ind);
-    let base = &pw - &(&z0 * &r);
-    let mut hoth = base.clone();
-    for p in &q.pts[..q.d() - 1] { if !hoth.evaluate(p).is_zero() { return None; } hoth = divide_by_linear(&hoth, *p); }
-    let mut hkey = &base - &lrho;
-    for p in &q.pts { if !hkey.evaluate(p).is_zero() { return None; } hkey = divide_by_linear(&hkey, *p); }
+    let (base, r) = q.witness_base(&wf)?;
+    let (hoth, hkey) = q.quotients(&base)?;
     let x = cancellation(ext, grid, phi, &wf, &u, &v)?;
     let legs = grid.legs();
     let xi_cell = |k1: usize, leg: &Leg| match grid.cell(k1, leg).0 { CopyId::U(k) => u[k], CopyId::V(j) => v[2 * j] };

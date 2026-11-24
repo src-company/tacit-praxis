@@ -9,11 +9,12 @@
 //! (remainder), so only allowed remainders can be removed. The key is kappa = gamma L_rho(tau). Linear in N.
 use crate::group::Encoding;
 use crate::pairing::Bilinear;
-use crate::poly::{divide_by_linear, interpolate, lagrange_at, vanishing, Poly};
-use crate::system::{dot, unit, System};
+use crate::fastpoly::{mul, vanishing, Divisor, Tree};
+use crate::poly::{divide_by_linear, Poly};
+use crate::system::{unit, System};
 use crate::template::centre;
 use ark_ff::PrimeField;
-use ark_poly::{DenseUVPolynomial, Polynomial};
+use ark_poly::DenseUVPolynomial;
 use rand::Rng;
 use sha2::{Digest, Sha256};
 
@@ -21,12 +22,28 @@ use sha2::{Digest, Sha256};
 pub struct Qap<F: PrimeField> {
     pub n: usize,
     pub pts: Vec<F>,          // every evaluation point; rho is the last
-    pub a: Vec<Vec<F>>,       // the left vector at each point (already scaled by Z0 at the tests' points)
-    pub b: Vec<Vec<F>>,
+    pub a: Vec<Vec<(usize, F)>>,  // the left vector at each point, sparse (already scaled by Z0 at the tests' points)
+    pub b: Vec<Vec<(usize, F)>>,
     pub p0: Vec<F>,           // the roots of Z0: {d0, rho} (pairs of points) or {d0, ..., dN, rho} (cosets)
     pub rem_pts: Vec<F>,      // where the remainder R is interpolated: the tests' points
     pub nu: usize,            // an exponent k of R is allowed when k < rem_pts.len() and nu does not divide k
     pub rho: F,
+    pub tree: Tree<F>,        // the subproduct tree of pts (its root is Z_P)
+    pub rem_tree: Tree<F>,    // of rem_pts
+    pub z0: Poly<F>,          // the vanishing polynomial of p0
+    pub z0_rem_inv: Vec<F>,   // 1 / Z0 at each of rem_pts
+    pub div_zp: Divisor<F>,   // exact division by Z_P
+    pub div_oth: Divisor<F>,  // by Z_P / (X - rho)
+    pub lrho: Poly<F>,        // L_rho(X)
+}
+
+pub fn sparse<F: PrimeField>(v: Vec<F>) -> Vec<(usize, F)> { v.into_iter().enumerate().filter(|(_, x)| !x.is_zero()).collect() }
+pub fn sdot<F: PrimeField>(row: &[(usize, F)], w: &[F]) -> F { row.iter().map(|(i, x)| *x * w[*i]).sum() }
+/// the values at tau of every column: sum_p row_p[i] L_p(tau)
+pub fn at_tau<F: PrimeField>(rows: &[Vec<(usize, F)>], lag: &[F], n1: usize) -> Vec<F> {
+    let mut o = vec![F::zero(); n1];
+    for (row, l) in rows.iter().zip(lag) { for (i, x) in row { o[*i] += *x * l; } }
+    o
 }
 
 impl<F: PrimeField> Qap<F> {
@@ -45,7 +62,9 @@ impl<F: PrimeField> Qap<F> {
         let rem_pts = pts.clone();
         pts.push(d0); a.push(vec![F::zero(); n1]); b.push(unit(n1, 0));
         pts.push(rho); a.push(unit(n1, 0)); b.push(unit(n1, 0));
-        Qap { n: s.n, pts, a, b, p0: vec![d0, rho], rem_pts, nu: 2, rho }
+        let (p0, rem_tree) = (vec![d0, rho], Tree::new(&rem_pts));
+        let z0 = vanishing(&p0);
+        Self::finish(s.n, pts, a.into_iter().map(sparse).collect(), b.into_iter().map(sparse).collect(), p0, rem_pts, rem_tree, z0, 2, rho)
     }
 
     /// The QAP of Definition 4.6 (p26): each constraint's pairs on its own coset of the subgroup of order nu
@@ -57,39 +76,71 @@ impl<F: PrimeField> Qap<F> {
         let omega = F::get_root_of_unity(nu as u64).expect("nu divides q - 1");
         let gen = F::GENERATOR;
         let deltas: Vec<F> = (0..core.len()).map(|t| gen.pow([t as u64 + 1])).collect();
-        let in_a_coset = |x: F| { let xn = x.pow([nu as u64]); deltas.iter().any(|d| d.pow([nu as u64]) == xn) };
+        let coset_keys: std::collections::HashSet<F> = deltas.iter().map(|d| d.pow([nu as u64])).collect();
+        let in_a_coset = |x: F| coset_keys.contains(&x.pow([nu as u64]));
         // d_0..d_N and rho: small integers outside every coset
         let mut p0 = vec![];
         let mut k = 1_000_003u64;
         while p0.len() < n1 + 1 { let x = F::from(k); if !in_a_coset(x) { p0.push(x); } k += 1; }
         let rho = p0[n1];
-        let z0 = |x: F| p0.iter().map(|p| x - p).product::<F>();
-        let (mut pts, mut a, mut b) = (vec![], vec![], vec![]);
+        let roots: Vec<F> = (0..nu).map(|e| omega.pow([e as u64])).collect();
+        let mut pts: Vec<F> = deltas.iter().flat_map(|d| roots.iter().map(move |r| *d * r)).collect();
+        let rem_pts = pts.clone();
+        let rem_tree = Tree::new(&rem_pts);
+        let z0 = vanishing(&p0);
+        let z0v = rem_tree.eval(&z0);
+        let (mut a, mut b) = (vec![], vec![]);
         for (t, kk) in core.iter().enumerate() {
             for e in 0..nu {
-                let p = deltas[t] * omega.pow([e as u64]);
-                pts.push(p);
+                let zp = z0v[t * nu + e];
                 if e < kk.products.len() {
                     let (at, bt) = &kk.products[e];
-                    a.push(at.iter().map(|v| *v * z0(p)).collect()); b.push(bt.clone());
+                    a.push(sparse(at.iter().map(|v| *v * zp).collect())); b.push(sparse(bt.clone()));
                 } else if e == kk.products.len() {
-                    a.push(unit::<F>(n1, 0).iter().map(|v| *v * z0(p)).collect()); b.push(kk.c.iter().map(|v| -*v).collect());
-                } else { a.push(vec![F::zero(); n1]); b.push(vec![F::zero(); n1]); }
+                    a.push(vec![(0, zp)]); b.push(sparse(kk.c.iter().map(|v| -*v).collect()));
+                } else { a.push(vec![]); b.push(vec![]); }
             }
         }
-        let rem_pts = pts.clone();
         for j in 1..n1 {                                      // Booleanity of w_j at d_j: (e_j - e_0, e_j)
             pts.push(p0[j]);
-            let mut aj = unit::<F>(n1, j); aj[0] = -F::one();
-            a.push(aj); b.push(unit(n1, j));
+            a.push(vec![(0, -F::one()), (j, F::one())]); b.push(vec![(j, F::one())]);
         }
-        pts.push(p0[0]); a.push(vec![F::zero(); n1]); b.push(unit(n1, 0));
-        pts.push(rho); a.push(unit(n1, 0)); b.push(unit(n1, 0));
-        Qap { n: s.n, pts, a, b, p0, rem_pts, nu, rho }
+        pts.push(p0[0]); a.push(vec![]); b.push(vec![(0, F::one())]);
+        pts.push(rho); a.push(vec![(0, F::one())]); b.push(vec![(0, F::one())]);
+        Self::finish(s.n, pts, a, b, p0, rem_pts, rem_tree, z0, nu, rho)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn finish(n: usize, pts: Vec<F>, a: Vec<Vec<(usize, F)>>, b: Vec<Vec<(usize, F)>>, p0: Vec<F>, rem_pts: Vec<F>, rem_tree: Tree<F>, z0: Poly<F>, nu: usize, rho: F) -> Self {
+        let tree = Tree::new(&pts);
+        let mut z0_rem_inv = rem_tree.eval(&z0);
+        ark_ff::batch_inversion(&mut z0_rem_inv);
+        let zp = tree.root().clone();
+        let zr = divide_by_linear(&zp, rho);
+        let at: F = zr.coeffs.iter().rev().fold(F::zero(), |acc, c| acc * rho + c);
+        let lrho = &zr * at.inverse().unwrap();
+        let d = pts.len();
+        let (div_zp, div_oth) = (Divisor::new(zp, d + 1), Divisor::new(zr, d + 1));
+        Qap { n, pts, a, b, p0, rem_pts, nu, rho, tree, rem_tree, z0, z0_rem_inv, div_zp, div_oth, lrho }
     }
     pub fn d(&self) -> usize { self.pts.len() }
-    pub fn z0(&self) -> Poly<F> { vanishing(&self.p0) }
+    pub fn z0(&self) -> Poly<F> { self.z0.clone() }
     pub fn allowed(&self, k: usize) -> bool { k < self.rem_pts.len() && k % self.nu != 0 }
+    /// the decryptor's quotients for the base: h_oth = base / (Z_P / (X - rho)) and h_key = (base - L_rho) / Z_P
+    pub fn quotients(&self, base: &Poly<F>) -> Option<(Poly<F>, Poly<F>)> {
+        Some((self.div_oth.exact_div(base)?, self.div_zp.exact_div(&(base - &self.lrho))?))
+    }
+    /// the decryptor's polynomials for an assignment w (as field elements): A_w B_w, the remainder R (None if a
+    /// coefficient it is not allowed to have is nonzero), and the base P_w - Z0 R
+    pub fn witness_base(&self, wf: &[F]) -> Option<(Poly<F>, Poly<F>)> {
+        let aw = self.tree.interpolate(&self.a.iter().map(|r| sdot(r, wf)).collect::<Vec<_>>());
+        let bw = self.tree.interpolate(&self.b.iter().map(|r| sdot(r, wf)).collect::<Vec<_>>());
+        let pw = mul(&aw, &bw);
+        let rvals: Vec<F> = self.rem_tree.eval(&pw).iter().zip(&self.z0_rem_inv).map(|(p, z)| *p * z).collect();
+        let r = self.rem_tree.interpolate(&rvals);
+        if r.coeffs.iter().enumerate().any(|(k, c)| !self.allowed(k) && !c.is_zero()) { return None; }
+        let base = &pw - &mul(&self.z0, &r);
+        Some((base, r))
+    }
 }
 
 pub struct Coins<F: PrimeField> {
@@ -128,9 +179,8 @@ pub fn key_of<T: core::fmt::Debug>(e: &T) -> [u8; 32] {
 
 pub fn encrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, g: u64, c: &Coins<F>, msg: [u8; 32]) -> Ciphertext<F, P> {
     let n1 = q.n + 1;
-    let lag = lagrange_at(&q.pts, c.tau);
-    let a_t: Vec<F> = (0..n1).map(|i| (0..q.d()).map(|p| q.a[p][i] * lag[p]).sum()).collect();
-    let b_t: Vec<F> = (0..n1).map(|i| (0..q.d()).map(|p| q.b[p][i] * lag[p]).sum()).collect();
+    let lag = q.tree.lagrange_at(c.tau);
+    let (a_t, b_t) = (at_tau(&q.a, &lag, n1), at_tau(&q.b, &lag, n1));
     let rho_idx = q.d() - 1;
     let gamma = c.pi * c.s;
     let kappa = gamma * lag[rho_idx];
@@ -167,23 +217,9 @@ pub fn encrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, g: u64, c: &Coins<F>, 
 /// None when R is not allowed (w fails a test) or the division is not exact.
 pub fn witness_polys<F: PrimeField>(q: &Qap<F>, w: &[bool]) -> Option<(Poly<F>, Poly<F>)> {
     let wf: Vec<F> = w.iter().map(|&b| if b { F::one() } else { F::zero() }).collect();
-    let aw = interpolate(&q.pts, &q.a.iter().map(|v| dot(v, &wf)).collect::<Vec<_>>());
-    let bw = interpolate(&q.pts, &q.b.iter().map(|v| dot(v, &wf)).collect::<Vec<_>>());
-    let pw = &aw * &bw;
-    let z0 = q.z0();
-    let tp = &q.rem_pts;
-    let rvals: Vec<F> = tp.iter().map(|p| pw.evaluate(p) * z0.evaluate(p).inverse().unwrap()).collect();
-    let r = interpolate(tp, &rvals);
-    if r.coeffs.iter().enumerate().any(|(k, c)| !q.allowed(k) && !c.is_zero()) { return None; }
-    let mut ind = vec![F::zero(); q.d()]; ind[q.d() - 1] = F::one();
-    let lrho = interpolate(&q.pts, &ind);
-    let mut num = &(&pw - &lrho) - &(&z0 * &r);
-    // exact division by Z_P = prod (X - p)
-    for p in &q.pts {
-        if !num.evaluate(p).is_zero() { return None; }
-        num = divide_by_linear(&num, *p);
-    }
-    Some((num, r))
+    let (base, r) = q.witness_base(&wf)?;
+    let (_, h) = q.quotients(&base)?;
+    Some((h, r))
 }
 
 pub fn decrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ct: &Ciphertext<F, P>, w: &[bool]) -> Option<([u8; 32], i64)> {
@@ -225,7 +261,7 @@ pub fn decrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ct: &Ciphertext<F, P>,
 
 /// for tests: the scalar a decryptor's combination along w carries, from the coins (kappa + psi r(w))
 pub fn expected<F: PrimeField>(q: &Qap<F>, c: &Coins<F>, w: &[bool]) -> (F, F) {
-    let lag = lagrange_at(&q.pts, c.tau);
+    let lag = q.tree.lagrange_at(c.tau);
     let gamma = c.pi * c.s;
     let yw: F = w.iter().zip(&c.y).filter(|(b, _)| **b).map(|(_, y)| *y).sum();
     let rw: u64 = w.iter().zip(&c.r).filter(|(b, _)| **b).map(|(_, r)| *r).sum();
