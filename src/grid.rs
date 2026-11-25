@@ -46,7 +46,7 @@ impl Grid {
 }
 
 pub struct Coins<F: PrimeField> {
-    pub y: Vec<F>, pub r: Vec<u64>, pub tau: F, pub om12: F, pub om22: F, pub alpha: F, pub pi: F,
+    pub y: Vec<F>, pub r: Vec<u128>, pub tau: F, pub om12: F, pub om22: F, pub alpha: F, pub pi: F,
     pub s: [F; 3], pub ups: F, pub zeta: F, pub zeta1: F, pub zeta2: F, pub eta: [F; 3], pub eps: F,
 }
 
@@ -63,19 +63,20 @@ pub fn sample<F: PrimeField, R: Rng>(rng: &mut R, q: &Qap<F>, ext: &Ext<F>, grid
 }
 
 /// the centered sampler D_g (Definition 5.3): r_1..r_N and r* uniform on {2..g+1}, r_0 = ceil(N(g+1)/2) + r* - floor(sum r_i / 2)
-pub fn centered_r<R: Rng>(rng: &mut R, n: usize, g: u64) -> Vec<u64> {
-    let rest: Vec<u64> = (0..n).map(|_| rng.gen_range(2..=g + 1)).collect();
-    let star = rng.gen_range(2..=g + 1);
-    let r0 = (n as u64 * (g + 1)).div_ceil(2) + star - rest.iter().sum::<u64>() / 2;
+/// (u128 throughout: at Table 4, N(g+1) is about 2^69.2)
+pub fn centered_r<R: Rng>(rng: &mut R, n: usize, g: u64) -> Vec<u128> {
+    let rest: Vec<u128> = (0..n).map(|_| rng.gen_range(2..=g + 1) as u128).collect();
+    let star = rng.gen_range(2..=g + 1) as u128;
+    let r0 = (n as u128 * (g as u128 + 1)).div_ceil(2) + star - rest.iter().sum::<u128>() / 2;
     std::iter::once(r0).chain(rest).collect()
 }
 
 /// Dec's center for D_g: floor(ceil(N(g+1)/2) + (g+3)/2 (1 + wt(w) - N/2)), computed exactly
-pub fn centered_c(w: &[bool], g: u64) -> i64 {
-    let n = w.len() as i64 - 1;
-    let wt = w.iter().skip(1).filter(|&&b| b).count() as i64;
-    let a = (n * (g as i64 + 1) + 1).div_euclid(2);                  // ceil(N(g+1)/2)
-    (4 * a + (g as i64 + 3) * (2 + 2 * wt - n)).div_euclid(4)
+pub fn centered_c(w: &[bool], g: u64) -> i128 {
+    let n = w.len() as i128 - 1;
+    let wt = w.iter().skip(1).filter(|&&b| b).count() as i128;
+    let a = (n * (g as i128 + 1) + 1).div_euclid(2);                  // ceil(N(g+1)/2)
+    (4 * a + (g as i128 + 3) * (2 + 2 * wt - n)).div_euclid(4)
 }
 
 pub struct Ciphertext<F: PrimeField, P: Bilinear<F>> {
@@ -103,8 +104,9 @@ fn enc_cube<F: PrimeField, E: Encoding<F>>(m: &[Vec<Vec<F>>], s: F) -> Vec<Vec<V
 }
 fn scaled<F: PrimeField>(v: &[F], s: F) -> Vec<F> { v.iter().map(|x| s * x).collect() }
 
-pub fn key_of<T: core::fmt::Debug>(e: &T) -> [u8; 32] {
-    let mut h = Sha256::new(); h.update(b"tacit-praxis/grid/key"); h.update(format!("{:?}", e).as_bytes()); h.finalize().into()
+/// H_key: SHA-256 of a domain tag and the canonical (compressed) encoding of [kappa]_T
+pub fn key_of<F: PrimeField, G: Encoding<F>>(e: &G) -> [u8; 32] {
+    let mut h = Sha256::new(); h.update(b"tacit-praxis/grid/key/v1"); h.update(e.bytes()); h.finalize().into()
 }
 
 /// the index set I of (a, iota): ([3] x {-1, 0, 1}) minus (1, -1)
@@ -174,7 +176,7 @@ pub fn encrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &G
         btie.push((a, iota, P::G2::enc_many(&vals)));
         abtie.push((a, iota, P::G2::enc_many(&scaled(&vals, c.alpha))));
     }
-    let key = key_of(&P::GT::enc(kappa));
+    let key = key_of::<F, P::GT>(&P::GT::enc(kappa));
     let mut masked = msg; for (m, k) in masked.iter_mut().zip(key) { *m ^= k; }
     Ciphertext {
         n: q.n, g, f, quo, rem, ycol, h: enc_pairs(&hv, F::one()), ah: enc_pairs(&hv, c.alpha),
@@ -234,18 +236,19 @@ pub fn cancellation<F: PrimeField>(ext: &Ext<F>, grid: &Grid, phi: &(impl Forms<
 
 pub struct Combined<F: PrimeField, P: Bilinear<F>> { pub lam: P::GT, pub psi: P::GT, pub alam: P::GT, pub apsi: P::GT, pub xi_key: F }
 
-pub fn decrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &Grid, phi: &(impl Forms<F> + ?Sized), ct: &Ciphertext<F, P>, w: &[bool]) -> Option<([u8; 32], i64)> {
+pub fn decrypt<F: PrimeField, P: Bilinear<F>>(q: &Qap<F>, ext: &Ext<F>, grid: &Grid, phi: &(impl Forms<F> + ?Sized), ct: &Ciphertext<F, P>, w: &[bool]) -> Option<([u8; 32], i128)> {
     let cb = combine(q, ext, grid, phi, ct, w)?;
     let (lam, psi, alam, apsi, xi_key) = (cb.lam, cb.psi, cb.alam, cb.apsi, cb.xi_key);
     let cw = centered_c(w, ct.g);
-    let fx = |t: i64| if t >= 0 { F::from(t as u64) } else { -F::from((-t) as u64) };
+    let fx = |t: i128| if t >= 0 { F::from(t as u128) } else { -F::from((-t) as u128) };
     let lp = alam.sub(ct.akappa.mul(xi_key)).sub(apsi.mul(fx(cw)));      // Lambda' = t * Psi^alpha
-    let bound = (ct.n as u64 + 1) * (ct.g + 1);
+    let bound = (ct.n as u128 + 1) * (ct.g as u128 + 1);
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
     let steps = std::sync::atomic::AtomicU64::new(0);
-    let t = crate::search::bsgs_par::<F, P::GT>(apsi, lp, bound, None, threads, &steps)?;
+    let m = crate::search::baby_steps(ct.n, ct.g);
+    let t = crate::search::bsgs_par::<F, P::GT>(apsi, lp, bound, Some(m), threads, &steps)?;
     let k = lam.sub(psi.mul(fx(cw + t))).mul(xi_key.inverse().unwrap());
-    let key = key_of(&k);
+    let key = key_of::<F, P::GT>(&k);
     let mut m = ct.masked; for (b, kk) in m.iter_mut().zip(key) { *b ^= kk; }
     Some((m, cw + t))
 }

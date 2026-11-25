@@ -59,7 +59,7 @@ fn grid_decrypts_with_the_mock_pairing() {
             let ct: Ciphertext<Fr, MockPairing> = encrypt(&q, &ext, &grid, &phi, 256, &c, msg);
             let (m, t) = decrypt(&q, &ext, &grid, &phi, &ct, &w).expect("a witness decrypts on the grid");
             assert_eq!(m, msg, "n {n}, K1 {k1}, K2 {k2}");
-            assert_eq!(t as u64, w.iter().zip(&c.r).filter(|(b, _)| **b).map(|(_, r)| *r).sum::<u64>());
+            assert_eq!(t as u128, w.iter().zip(&c.r).filter(|(b, _)| **b).map(|(_, r)| *r).sum::<u128>());
             if let Some(w2) = non_witness(&s, &w) { assert!(decrypt(&q, &ext, &grid, &phi, &ct, &w2).is_none()); }
         }
     }
@@ -107,15 +107,25 @@ fn centered_sampler_and_center() {
     let mut rng = StdRng::seed_from_u64(96);
     let (n, g) = (200usize, 1u64 << 12);
     for wt in [0usize, 50, 100, 200] {
-        let mut maxdev = 0i64;
+        let mut maxdev = 0i128;
         for _ in 0..200 {
             let r = centered_r(&mut rng, n, g);
             assert!(r[0] >= 2, "r_0 stays a positive integer");
             let mut w = vec![false; n + 1]; w[0] = true; for i in 1..=wt { w[i] = true; }
-            let rw: i64 = r.iter().zip(&w).filter(|(_, b)| **b).map(|(x, _)| *x as i64).sum();
+            let rw: i128 = r.iter().zip(&w).filter(|(_, b)| **b).map(|(x, _)| *x as i128).sum();
             maxdev = maxdev.max((rw - centered_c(&w, g)).abs());
         }
         // about sqrt((1 + N/4)(g^2)/12): for N = 200, g = 4096 that is ~ 8,400; allow 6 sigma
         assert!(maxdev < 6 * 8_500, "weight {wt}: max |r(w) - c_w| = {maxdev}");
     }
+}
+
+/// Table 4's extension field: T^4608 - 5 is irreducible over BN254's scalar field (5 is neither a square nor a cube, and
+/// not in -4 F_q^4), and a reducible choice is refused.
+#[test]
+fn table4_extension_is_a_field() {
+    use ark_bn254::Fr;
+    let _ = tacit_praxis::ext::Ext::new(4608, Fr::from(5u64));
+    let r = std::panic::catch_unwind(|| tacit_praxis::ext::Ext::new(4, Fr::from(25u64)));
+    assert!(r.is_err(), "25 is a square: T^4 - 25 is reducible");
 }

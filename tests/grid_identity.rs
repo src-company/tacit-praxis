@@ -63,7 +63,7 @@ fn debug_identity() {
         gx += pik[k1] * sx(l.kind) * c.ups.pow([l.exp as u64]) * xi;
     } }
     let yw = dot(&c.y, &wf);
-    let rw = Fr::from(w.iter().zip(&c.r).filter(|(b, _)| **b).map(|(_, r)| *r).sum::<u64>());
+    let rw = Fr::from(w.iter().zip(&c.r).filter(|(b, _)| **b).map(|(_, r)| *r).sum::<u128>());
     let psi = yw * gx;
     let lag = lagrange_at(&q.pts, c.tau);
     let kappa = pik[0] * c.s[0] * lag[q.d() - 1];

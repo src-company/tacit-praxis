@@ -19,9 +19,9 @@ fn main() {
     let target = GT::zero().sub(target);
     let st = AtomicU64::new(0);
     let t0 = Instant::now();
-    let got = bsgs_par(base, target, bound, Some(m), threads, &st);
+    let got = bsgs_par(base, target, bound as u128, Some(m), threads, &st);
     let s = t0.elapsed().as_secs_f64();
-    assert_eq!(got, Some(t));
+    assert_eq!(got, Some(t as i128));
     let steps = st.load(Ordering::Relaxed) as f64;
     let per = s / steps;
     println!("threads {threads}, m 2^{k}: {steps:.0} steps in {s:.2} s = {:.2} us/step (wall), {:.2} us/step/thread", per * 1e6, per * 1e6 * threads as f64);
