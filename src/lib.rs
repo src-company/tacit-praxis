@@ -19,6 +19,7 @@ pub mod opening;
 pub mod pairing;
 pub mod poly;
 pub mod search;
+pub mod sp1;
 pub mod system;
 pub mod template;
 pub mod weights;
