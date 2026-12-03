@@ -4,6 +4,7 @@ An early, in-progress implementation of the witness-encryption scheme from ["Pra
 
 **Status: not a working encryptor/decryptor yet.** This crate has the core building blocks, each proven out on BN254 with small test systems:
 
+- `enc` — equations modulo the verifier's base field as exact Boolean constraints: the first layer of the Groth16 verifier encoder (the verifier itself is not encoded yet)
 - `system` — Boolean quadratic systems (the statements Praxis encrypts to), Section 2.1 / Definition 4.1
 - `template` — the rank template (one table, a test mask, a key in the corner, the search), Section 2.2
 - `opening` — the factored table over a QAP and pairings, Section 2.3
