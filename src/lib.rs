@@ -8,6 +8,7 @@
 //!   - `enc`:      equations modulo a foreign prime as Boolean quadratic systems (the base of the verifier encoder)
 //!   - `g16`:      a Groth16 verifier on BN254 in that form
 //!   - `template`: the rank template of Section 2.2: one symmetric table, a test mask, a key in the corner, and the search
+pub mod coset;
 pub mod enc;
 pub mod ext;
 pub mod file;

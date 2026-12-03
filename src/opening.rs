@@ -7,6 +7,7 @@
 //! A matrix W passes exactly when the remainder of P_W - W00 L_rho modulo Z_P, divided by Z0, has odd exponents only
 //! ("allowed"); the ciphertext publishes [zeta tau^k] for every k below D-1 (quotient) and [zeta' tau^k] for odd k only
 //! (remainder), so only allowed remainders can be removed. The key is kappa = gamma L_rho(tau). Linear in N.
+use crate::coset::{consecutive_weights, Cosets, PointSet, Split};
 use crate::group::Encoding;
 use crate::pairing::Bilinear;
 use crate::fastpoly::{mul, vanishing, Divisor, Tree};
@@ -17,6 +18,7 @@ use ark_ff::PrimeField;
 use ark_poly::DenseUVPolynomial;
 use rand::Rng;
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 /// The public QAP: deterministic, no secret, from the system alone.
 pub struct Qap<F: PrimeField> {
@@ -28,8 +30,8 @@ pub struct Qap<F: PrimeField> {
     pub rem_pts: Vec<F>,      // where the remainder R is interpolated: the tests' points
     pub nu: usize,            // an exponent k of R is allowed when k < rem_pts.len() and nu does not divide k
     pub rho: F,
-    pub tree: Tree<F>,        // the subproduct tree of pts (its root is Z_P)
-    pub rem_tree: Tree<F>,    // of rem_pts
+    pub tree: Box<dyn PointSet<F>>,      // over pts (its root is Z_P)
+    pub rem_tree: Arc<dyn PointSet<F>>,  // over rem_pts
     pub z0: Poly<F>,          // the vanishing polynomial of p0
     pub z0_rem_inv: Vec<F>,   // 1 / Z0 at each of rem_pts
     pub div_zp: Divisor<F>,   // exact division by Z_P
@@ -59,9 +61,10 @@ impl<F: PrimeField> Qap<F> {
         let rem_pts = pts.clone();
         pts.push(d0); a.push(vec![]); b.push(vec![(0, F::one())]);
         pts.push(rho); a.push(vec![(0, F::one())]); b.push(vec![(0, F::one())]);
-        let (p0, rem_tree) = (vec![d0, rho], Tree::new(&rem_pts));
+        let (p0, rem_tree) = (vec![d0, rho], Arc::new(Tree::new(&rem_pts)));
         let z0 = vanishing(&p0);
-        Self::finish(s.n, pts, a, b, p0, rem_pts, rem_tree, z0, 2, rho)
+        let (z0_rem, tree) = (rem_tree.eval(&z0), Box::new(Tree::new(&pts)));
+        Self::finish(s.n, pts, a, b, p0, rem_pts, tree, rem_tree, z0, z0_rem, 2, rho)
     }
 
     /// The QAP of Definition 4.6 (p26): each constraint's pairs on its own coset of the subgroup of order nu
@@ -70,7 +73,6 @@ impl<F: PrimeField> Qap<F> {
         let n1 = s.n + 1;
         let core = s.core();
         let nu = (s.f_max() + 1).next_power_of_two();
-        let omega = F::get_root_of_unity(nu as u64).expect("nu divides q - 1");
         let gen = F::GENERATOR;
         let deltas: Vec<F> = (0..core.len()).map(|t| gen.pow([t as u64 + 1])).collect();
         let coset_keys: std::collections::HashSet<F> = deltas.iter().map(|d| d.pow([nu as u64])).collect();
@@ -80,12 +82,21 @@ impl<F: PrimeField> Qap<F> {
         let mut k = 1_000_003u64;
         while p0.len() < n1 + 1 { let x = F::from(k); if !in_a_coset(x) { p0.push(x); } k += 1; }
         let rho = p0[n1];
-        let roots: Vec<F> = (0..nu).map(|e| omega.pow([e as u64])).collect();
-        let mut pts: Vec<F> = deltas.iter().flat_map(|d| roots.iter().map(move |r| *d * r)).collect();
-        let rem_pts = pts.clone();
-        let rem_tree = Tree::new(&rem_pts);
-        let z0 = vanishing(&p0);
-        let z0v = rem_tree.eval(&z0);
+        let cosets = Arc::new(Cosets::new(nu, &deltas));
+        let rem_pts = cosets.pts.clone();
+        let mut pts = rem_pts.clone();
+        // then d_1..d_N, d_0 and rho: the points of Z0, whose weights have a closed form while they are consecutive
+        let order: Vec<usize> = (1..n1).chain([0, n1]).collect();
+        let others: Vec<F> = order.iter().map(|&j| p0[j]).collect();
+        let other_tree = if p0[n1] - p0[0] == F::from(n1 as u64) {
+            let w = consecutive_weights::<F>(n1);
+            Tree::with_weights(&others, order.iter().map(|&j| w[j]).collect())
+        } else {
+            Tree::new(&others)
+        };
+        let z0 = other_tree.root().clone();
+        let split = Split::new(cosets.clone(), other_tree);
+        let z0v = split.s_on_c.clone();
         let (mut a, mut b) = (vec![], vec![]);
         for (t, kk) in core.iter().enumerate() {
             for e in 0..nu {
@@ -98,18 +109,17 @@ impl<F: PrimeField> Qap<F> {
                 } else { a.push(vec![]); b.push(vec![]); }
             }
         }
+        pts.extend_from_slice(&others);
         for j in 1..n1 {                                      // Booleanity of w_j at d_j: (e_j - e_0, e_j)
-            pts.push(p0[j]);
             a.push(vec![(0, -F::one()), (j, F::one())]); b.push(vec![(j, F::one())]);
         }
-        pts.push(p0[0]); a.push(vec![]); b.push(vec![(0, F::one())]);
-        pts.push(rho); a.push(vec![(0, F::one())]); b.push(vec![(0, F::one())]);
-        Self::finish(s.n, pts, a, b, p0, rem_pts, rem_tree, z0, nu, rho)
+        a.push(vec![]); b.push(vec![(0, F::one())]);                   // d_0
+        a.push(vec![(0, F::one())]); b.push(vec![(0, F::one())]);     // rho
+        Self::finish(s.n, pts, a, b, p0, rem_pts, Box::new(split), cosets, z0, z0v, nu, rho)
     }
     #[allow(clippy::too_many_arguments)]
-    fn finish(n: usize, pts: Vec<F>, a: Vec<Vec<(usize, F)>>, b: Vec<Vec<(usize, F)>>, p0: Vec<F>, rem_pts: Vec<F>, rem_tree: Tree<F>, z0: Poly<F>, nu: usize, rho: F) -> Self {
-        let tree = Tree::new(&pts);
-        let mut z0_rem_inv = rem_tree.eval(&z0);
+    fn finish(n: usize, pts: Vec<F>, a: Vec<Vec<(usize, F)>>, b: Vec<Vec<(usize, F)>>, p0: Vec<F>, rem_pts: Vec<F>, tree: Box<dyn PointSet<F>>, rem_tree: Arc<dyn PointSet<F>>, z0: Poly<F>, z0_rem: Vec<F>, nu: usize, rho: F) -> Self {
+        let mut z0_rem_inv = z0_rem;
         ark_ff::batch_inversion(&mut z0_rem_inv);
         let zp = tree.root().clone();
         let zr = divide_by_linear(&zp, rho);

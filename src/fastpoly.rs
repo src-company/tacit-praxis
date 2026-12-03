@@ -80,6 +80,14 @@ pub struct Tree<F: FftField> { pub pts: Vec<F>, levels: Vec<Vec<Poly<F>>>, winv:
 
 impl<F: FftField> Tree<F> {
     pub fn new(pts: &[F]) -> Self {
+        let mut t = Self::with_weights(pts, vec![]);
+        let mut w = t.eval(&derivative(t.root()));               // the barycentric weights 1 / Z'(p), once
+        batch_inversion(&mut w);
+        t.winv = w;
+        t
+    }
+    /// the tree of points whose weights 1 / Z'(p) are known (so nothing has to be evaluated)
+    pub fn with_weights(pts: &[F], winv: Vec<F>) -> Self {
         assert!(!pts.is_empty());
         let mut levels = vec![pts.iter().map(|p| Poly::from_coefficients_vec(vec![-*p, F::one()])).collect::<Vec<_>>()];
         while levels.last().unwrap().len() > 1 {
@@ -87,12 +95,9 @@ impl<F: FftField> Tree<F> {
             let next = prev.chunks(2).map(|c| if c.len() == 2 { mul(&c[0], &c[1]) } else { c[0].clone() }).collect();
             levels.push(next);
         }
-        let mut t = Tree { pts: pts.to_vec(), levels, winv: vec![] };
-        let mut w = t.eval(&derivative(t.root()));               // the barycentric weights 1 / Z'(p), once
-        batch_inversion(&mut w);
-        t.winv = w;
-        t
+        Tree { pts: pts.to_vec(), levels, winv }
     }
+    pub fn weights(&self) -> &[F] { &self.winv }
     /// the vanishing polynomial of every point
     pub fn root(&self) -> &Poly<F> { &self.levels.last().unwrap()[0] }
 
