@@ -119,10 +119,7 @@ fn w2(w: &mut impl Write, v: &[G2]) -> io::Result<()> {
 
 pub fn write(w: &mut impl Write, h: &Header, ct: &Ciphertext<Fr, Bn254>) -> io::Result<()> {
     assert!(ct.n == h.unknowns && ct.g == h.g, "header and ciphertext disagree");
-    w.write_all(MAGIC)?;
-    for x in h.words() { put_len64(w, x as u64)?; }
-    w.write_all(&h.seed)?;
-    for x in &h.public { put(w, x)?; }
+    write_header(w, h)?;
 
     put_len(w, ct.f.len())?;
     for row in &ct.f { for i in 0..2 { put_points::<G1Projective>(w, row.iter().map(|p| p[i].0))?; } }
@@ -157,8 +154,12 @@ pub fn write(w: &mut impl Write, h: &Header, ct: &Ciphertext<Fr, Bn254>) -> io::
     w.flush()
 }
 
-fn put_len64(w: &mut impl Write, n: u64) -> io::Result<()> {
-    w.write_all(&n.to_le_bytes())
+pub fn write_header(w: &mut impl Write, h: &Header) -> io::Result<()> {
+    w.write_all(MAGIC)?;
+    for x in h.words() { w.write_all(&(x as u64).to_le_bytes())?; }
+    w.write_all(&h.seed)?;
+    for x in &h.public { put(w, x)?; }
+    Ok(())
 }
 fn get_u64(r: &mut impl Read) -> io::Result<u64> {
     let mut b = [0u8; 8];

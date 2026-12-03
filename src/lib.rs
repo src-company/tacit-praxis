@@ -16,6 +16,7 @@ pub mod forms;
 pub mod g16;
 pub mod grid;
 pub mod group;
+pub mod lock;
 pub mod opening;
 pub mod pairing;
 pub mod poly;

@@ -25,14 +25,19 @@ pub fn vk_from_solidity(sol: &str) -> Vk {
     }
 }
 
+/// the five public inputs, which fix what a lock encrypts to
+pub fn public_from_json(json: &str) -> Vec<Fr> {
+    let list = &json[json.find("\"public_inputs\"").expect("no public_inputs")..];
+    list[list.find('[').unwrap() + 1..list.find(']').unwrap()]
+        .split(',')
+        .map(|x| Fr::from_str(x.trim().trim_matches('"')).ok().unwrap())
+        .collect()
+}
+
 /// the five public inputs and the proof
 pub fn proof_from_json(json: &str) -> (Vec<Fr>, Proof) {
     let after = |key: &str| &json[json.find(&format!("\"{key}\"")).unwrap_or_else(|| panic!("no {key}")) + key.len() + 2..];
-    let list = after("public_inputs");
-    let public = list[list.find('[').unwrap() + 1..list.find(']').unwrap()]
-        .split(',')
-        .map(|x| Fr::from_str(x.trim().trim_matches('"')).ok().unwrap())
-        .collect();
+    let public = public_from_json(json);
     let enc = after("encoded_proof").split('"').nth(1).unwrap();
     // 32-byte words: exit code, vk root, nonce, then A, B (imaginary part first), C
     let word = |i: usize| -> Fq { Fq::from(BigUint::parse_bytes(enc[64 * (3 + i)..64 * (4 + i)].as_bytes(), 16).unwrap()) };
