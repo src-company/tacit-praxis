@@ -23,7 +23,15 @@ pub fn h_seed<F: PrimeField>(seed: &[u8], i: usize, j: usize, d_r: usize) -> Vec
 /// the matrix M (rows 1..k, columns 0..l), l = ceil(N / d_R)
 pub fn matrix<F: PrimeField>(seed: &[u8], n_unknowns: usize, k: usize, d_r: usize) -> Vec<Vec<Vec<F>>> {
     let l = n_unknowns.div_ceil(d_r);
-    (0..k).map(|i| (0..=l).map(|j| h_seed(seed, i, j, d_r)).collect()).collect()
+    // hashing only, so each row is split across the cores
+    let threads = std::thread::available_parallelism().map_or(1, |t| t.get());
+    let per = (l + 1).div_ceil(threads).max(1);
+    (0..k).map(|i| std::thread::scope(|s| {
+        let parts: Vec<_> = (0..=l).step_by(per)
+            .map(|lo| s.spawn(move || (lo..(lo + per).min(l + 1)).map(|j| h_seed(seed, i, j, d_r)).collect::<Vec<Vec<F>>>()))
+            .collect();
+        parts.into_iter().flat_map(|p| p.join().unwrap()).collect()
+    })).collect()
 }
 
 /// Forms(M): the coefficient vectors of phi_0..phi_{n-1} over F^{N+1}

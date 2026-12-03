@@ -110,3 +110,15 @@ fn grid_with_ring_forms() {
         done += 1;
     }
 }
+
+/// splitting the hashing across cores keeps every entry where it was
+#[test]
+fn the_matrix_is_in_order() {
+    for (n_unknowns, k, d_r) in [(1usize, 1usize, 4usize), (200, 3, 4), (4097, 2, 8)] {
+        let m = tacit_praxis::forms::matrix::<ark_bn254::Fr>(b"order", n_unknowns, k, d_r);
+        let want: Vec<Vec<Vec<ark_bn254::Fr>>> = (0..k)
+            .map(|i| (0..=n_unknowns.div_ceil(d_r)).map(|j| tacit_praxis::forms::h_seed(b"order", i, j, d_r)).collect())
+            .collect();
+        assert_eq!(m, want);
+    }
+}
