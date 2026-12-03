@@ -54,6 +54,19 @@ pub struct Builder<F: PrimeField> {
     /// the assignment so far, w_0 = 1 first
     pub values: Vec<bool>,
     pub constraints: Vec<Constraint<F>>,
+    /// false: check each constraint against the assignment as it is made, count it and drop it
+    pub keep: bool,
+    pub stats: Stats,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Stats {
+    pub equations: usize,
+    pub constraints: usize,
+    pub products_max: usize,
+    pub nonzeros: u64,
+    /// constraints the assignment does not satisfy (counted only when they are dropped)
+    pub unsatisfied: usize,
 }
 
 /// a bit form with integer coefficients: (unknown, coefficient), unknown 0 being the constant
@@ -63,7 +76,7 @@ impl<F: PrimeField> Builder<F> {
     pub fn new(p: BigUint, limb: usize) -> Self {
         let bits = p.bits() as usize;
         assert!(limb >= 1 && limb <= bits && limb < 64);
-        Builder { p, bits, limb, values: vec![true], constraints: Vec::new() }
+        Builder { p, bits, limb, values: vec![true], constraints: Vec::new(), keep: true, stats: Stats::default() }
     }
 
     pub fn unknowns(&self) -> usize {
@@ -100,14 +113,32 @@ impl<F: PrimeField> Builder<F> {
             out.push((0, k));
         }
         for (w, c) in &l.terms {
+            let mut v = (c << shift) % &self.p;
             for i in 0..w.len {
-                let v = (c << (shift + i)) % &self.p;
                 if v != BigUint::default() {
-                    out.push((w.start + i, v));
+                    out.push((w.start + i, v.clone()));
+                }
+                v <<= 1u32;
+                if v >= self.p {
+                    v -= &self.p;
                 }
             }
         }
         out
+    }
+
+    fn emit(&mut self, k: Constraint<F>) {
+        self.stats.constraints += 1;
+        self.stats.products_max = self.stats.products_max.max(k.products.len());
+        self.stats.nonzeros += (k.c.len() + k.products.iter().map(|(a, b)| a.len() + b.len()).sum::<usize>()) as u64;
+        if self.keep {
+            self.constraints.push(k);
+            return;
+        }
+        let at = |v: &[(usize, F)]| v.iter().filter(|(i, _)| self.values[*i]).map(|(_, x)| *x).sum::<F>();
+        if k.products.iter().map(|(a, b)| at(a) * at(b)).sum::<F>() != at(&k.c) {
+            self.stats.unsatisfied += 1;
+        }
     }
 
     fn form_value(&self, f: &IForm) -> BigUint {
@@ -116,6 +147,7 @@ impl<F: PrimeField> Builder<F> {
 
     /// enforce sum_k X_k Y_k + l = 0 (mod p)
     pub fn enforce(&mut self, products: &[(Lin, Lin)], l: &Lin) {
+        self.stats.equations += 1;
         let zero = BigUint::default();
         let one = BigUint::from(1u32);
         // gather by limb-side word: sum_w w * F_w + rest
@@ -191,7 +223,7 @@ impl<F: PrimeField> Builder<F> {
         };
 
         let main = row(prods.iter().map(|(a, b)| (a_sparse(a), sparse(b))).collect(), rhs(&self.p, &lin, Vec::new()));
-        self.constraints.push(main);
+        self.emit(main);
         if s == 0 {
             return; // |I| < q: the F_q equation is already exact
         }
@@ -222,7 +254,7 @@ impl<F: PrimeField> Builder<F> {
         let mut extra: Vec<(usize, F)> = (0..c.len).map(|i| (c.start + i, to_f(&(&one << (s + i))))).collect();
         extra.push((0, -to_f(&(&offset << s))));
         let row_low = row(low_prods.iter().map(|(a, b)| (a_sparse(a), sparse(b))).collect(), rhs(&p_low, &low_lin, extra));
-        self.constraints.push(row_low);
+        self.emit(row_low);
     }
 
     /// a new word z = x y mod p
