@@ -10,6 +10,7 @@
 //!   - `template`: the rank template of Section 2.2: one symmetric table, a test mask, a key in the corner, and the search
 pub mod enc;
 pub mod ext;
+pub mod file;
 pub mod fastpoly;
 pub mod forms;
 pub mod g16;
